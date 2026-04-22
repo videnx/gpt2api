@@ -864,6 +864,11 @@ onMounted(() => {
             </el-tooltip>
           </template>
         </el-table-column>
+        <el-table-column label="代理" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.proxy_host || '-' }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="最近刷新" min-width="148" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="refresh-cell">

@@ -30,6 +30,7 @@ export interface Account {
 
   has_rt: boolean
   has_st: boolean
+  proxy_host?: string
 
   created_at: string
   updated_at: string

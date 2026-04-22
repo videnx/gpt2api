@@ -486,6 +486,11 @@ onMounted(() => {
             <el-table-column prop="created_at" label="时间" width="170">
               <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
             </el-table-column>
+            <el-table-column label="账号" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span>{{ row.account_email || (row.account_id ? `#${row.account_id}` : '-') }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="模型" min-width="150">
               <template #default="{ row }">
                 <code>{{ row.model_slug || `#${row.model_id}` }}</code>

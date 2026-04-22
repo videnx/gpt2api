@@ -82,25 +82,29 @@ func (d *DAO) List(ctx context.Context, status string, keyword string, offset, l
 	var err error
 	var rows []*Account
 
-	where := "deleted_at IS NULL"
+	where := "a.deleted_at IS NULL"
 	args := []interface{}{}
 	if status != "" {
-		where += " AND status = ?"
+		where += " AND a.status = ?"
 		args = append(args, status)
 	}
 	if keyword != "" {
-		where += " AND (email LIKE ? OR notes LIKE ?)"
+		where += " AND (a.email LIKE ? OR a.notes LIKE ?)"
 		like := "%" + keyword + "%"
 		args = append(args, like, like)
 	}
 
-	if err = d.db.GetContext(ctx, &total, "SELECT COUNT(*) FROM oai_accounts WHERE "+where, args...); err != nil {
+	if err = d.db.GetContext(ctx, &total, "SELECT COUNT(*) FROM oai_accounts a WHERE "+where, args...); err != nil {
 		return nil, 0, err
 	}
 	argsPage := append([]interface{}{}, args...)
 	argsPage = append(argsPage, limit, offset)
 	err = d.db.SelectContext(ctx, &rows,
-		"SELECT * FROM oai_accounts WHERE "+where+" ORDER BY id DESC LIMIT ? OFFSET ?", argsPage...)
+		`SELECT a.*, p.host AS proxy_host
+           FROM oai_accounts a
+           LEFT JOIN account_proxy_bindings apb ON apb.account_id = a.id
+           LEFT JOIN proxies p ON p.id = apb.proxy_id AND p.deleted_at IS NULL
+          WHERE `+where+` ORDER BY a.id DESC LIMIT ? OFFSET ?`, argsPage...)
 	fillAll(rows)
 	return rows, total, err
 }

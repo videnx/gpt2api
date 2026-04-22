@@ -58,8 +58,9 @@ type Account struct {
 	DeletedAt sql.NullTime `db:"deleted_at" json:"-"`
 
 	// 辅助字段(非数据库列):前端展示用标志位。
-	HasRT bool `db:"-" json:"has_rt"`
-	HasST bool `db:"-" json:"has_st"`
+	HasRT    bool   `db:"-"         json:"has_rt"`
+	HasST    bool   `db:"-"         json:"has_st"`
+	ProxyHost string `db:"proxy_host" json:"proxy_host,omitempty"`
 }
 
 // Binding 对应 account_proxy_bindings 表。

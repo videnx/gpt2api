@@ -36,6 +36,7 @@ type ItemRow struct {
 	ModelID          uint64    `db:"model_id" json:"model_id"`
 	ModelSlug        string    `db:"model_slug" json:"model_slug"`
 	AccountID        uint64    `db:"account_id" json:"account_id"`
+	AccountEmail     string    `db:"account_email" json:"account_email"`
 	RequestID        string    `db:"request_id" json:"request_id"`
 	Type             string    `db:"type" json:"type"`
 	InputTokens      int       `db:"input_tokens" json:"input_tokens"`
@@ -152,12 +153,13 @@ func (d *QueryDAO) List(ctx context.Context, f Filter, offset, limit int) ([]Ite
 	q := fmt.Sprintf(`
 SELECT u.id, u.user_id, u.key_id, u.model_id,
        COALESCE(m.slug, '') AS model_slug,
-       u.account_id, u.request_id, u.type,
+       u.account_id, COALESCE(a.email, '') AS account_email, u.request_id, u.type,
        u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens,
        u.image_count, u.credit_cost, u.duration_ms, u.status, u.error_code, u.ip,
        u.created_at
 FROM usage_logs u
 LEFT JOIN models m ON m.id = u.model_id
+LEFT JOIN oai_accounts a ON a.id = u.account_id AND a.deleted_at IS NULL
 %s
 ORDER BY u.id DESC
 LIMIT ? OFFSET ?`, where)
