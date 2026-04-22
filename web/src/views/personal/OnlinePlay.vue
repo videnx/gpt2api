@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { storeToRefs } from 'pinia'
+import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { formatCredit } from '@/utils/format'
 import {
@@ -18,6 +19,7 @@ import { ENABLE_CHAT_MODEL } from '@/config/feature'
 // 用户 / 模型
 // ----------------------------------------------------
 const userStore = useUserStore()
+const router = useRouter()
 const { user } = storeToRefs(userStore)
 
 const balance = computed(() => formatCredit(user.value?.credit_balance))
@@ -28,6 +30,37 @@ const imageModels = computed(() => models.value.filter((m) => m.type === 'image'
 
 const selectedChatModel = ref('')
 const selectedImageModel = ref('')
+
+interface PendingImageTask {
+  mode: 'text2img' | 'img2img'
+  taskID: string
+  status: string
+}
+
+const pendingImageTask = ref<PendingImageTask | null>(null)
+
+function rememberPendingTask(
+  mode: 'text2img' | 'img2img',
+  resp: { task_id?: string; status?: string; data?: unknown[] },
+) {
+  if (!resp.task_id || (resp.data && resp.data.length > 0)) return false
+  pendingImageTask.value = {
+    mode,
+    taskID: resp.task_id,
+    status: resp.status || 'queued',
+  }
+  return true
+}
+
+function clearPendingTask(mode: 'text2img' | 'img2img') {
+  if (pendingImageTask.value?.mode === mode) {
+    pendingImageTask.value = null
+  }
+}
+
+function openImageHistory() {
+  router.push('/personal/docs')
+}
 
 const currentChatDesc = computed(
   () => chatModels.value.find((m) => m.slug === selectedChatModel.value)?.description || '',
@@ -285,6 +318,7 @@ async function sendText2Img() {
   t2iError.value = ''
   t2iPreview.value = false
   t2iResult.value = []
+  clearPendingTask('text2img')
   t2iAbort.value = new AbortController()
   try {
     const resp = await playGenerateImage(
@@ -293,9 +327,14 @@ async function sendText2Img() {
         prompt,
         n: t2iN.value,
         size: t2iSize.value,
+        async: true,
       },
       t2iAbort.value.signal,
     )
+    if (rememberPendingTask('text2img', resp)) {
+      ElMessage.success(`任务已创建: ${resp.task_id}`)
+      return
+    }
     t2iResult.value = resp.data || []
     t2iPreview.value = !!resp.is_preview
     if (t2iResult.value.length === 0) {
@@ -401,6 +440,7 @@ async function sendImg2Img() {
   i2iError.value = ''
   i2iPreview.value = false
   i2iResult.value = []
+  clearPendingTask('img2img')
   i2iAbort.value = new AbortController()
   try {
     const resp = await playGenerateImage(
@@ -409,10 +449,15 @@ async function sendImg2Img() {
         prompt: i2iPrompt.value.trim(),
         n: 1,
         size: i2iSize.value,
+        async: true,
         reference_images: refImages.value.map((r) => r.dataUrl),
       },
       i2iAbort.value.signal,
     )
+    if (rememberPendingTask('img2img', resp)) {
+      ElMessage.success(`任务已创建: ${resp.task_id}`)
+      return
+    }
     i2iResult.value = resp.data || []
     i2iPreview.value = !!resp.is_preview
     if (i2iPreview.value && i2iResult.value.length > 0) {
@@ -730,14 +775,35 @@ watch(activeTab, (v) => {
           </aside>
 
           <section class="card-block img-main">
+            <el-alert
+              v-if="pendingImageTask?.mode === 'text2img'"
+              class="task-tip"
+              type="info"
+              :closable="false"
+              show-icon
+              :title="`任务已创建: ${pendingImageTask.taskID}`"
+              :description="`当前状态: ${pendingImageTask.status}。结果出来后会出现在图片任务历史里。`"
+            >
+              <template #default>
+                <div class="task-tip-actions">
+                  <el-button size="small" type="primary" @click="openImageHistory">查看历史记录</el-button>
+                  <el-button size="small" @click="clearPendingTask('text2img')">关闭提示</el-button>
+                </div>
+              </template>
+            </el-alert>
             <div v-if="t2iSending" class="stage loading">
               <div class="orb"><el-icon class="spin"><Loading /></el-icon></div>
               <div class="stage-title">正在为你绘制…</div>
-              <div class="stage-sub">上游渲染通常需要 1-2 分钟,请保持页面打开</div>
+              <div class="stage-sub">任务提交通常很快完成,结果请去「图片任务历史」里刷新查看</div>
             </div>
             <div v-else-if="t2iError" class="err-block">
               <el-icon><WarningFilled /></el-icon>
               {{ t2iError }}
+            </div>
+            <div v-else-if="pendingImageTask?.mode === 'text2img'" class="stage">
+              <div class="stage-art">⏳</div>
+              <div class="stage-title">任务已进入队列</div>
+              <div class="stage-sub">可继续提交新任务,或前往「接口文档」页查看历史记录与最终图片。</div>
             </div>
             <div v-else-if="t2iResult.length === 0" class="stage">
               <div class="stage-art">🖼️</div>
@@ -861,13 +927,29 @@ watch(activeTab, (v) => {
 
           <section class="card-block img-main">
             <el-alert
-              type="warning"
+              type="info"
               :closable="false"
-              title="图生图目前处于 Preview"
-              description="上游 ChatGPT 文件上传协议还在接入,当前提交会返回 501。UI 已准备就绪,协议完成后即刻可用。"
+              title="图生图以异步任务方式创建"
+              description="提交后会立即返回任务 ID。最终结果请到「图片任务历史」刷新查看。"
               show-icon
               style="margin-bottom: 14px; border-radius: 10px;"
             />
+            <el-alert
+              v-if="pendingImageTask?.mode === 'img2img'"
+              class="task-tip"
+              type="info"
+              :closable="false"
+              show-icon
+              :title="`任务已创建: ${pendingImageTask.taskID}`"
+              :description="`当前状态: ${pendingImageTask.status}。结果出来后会出现在图片任务历史里。`"
+            >
+              <template #default>
+                <div class="task-tip-actions">
+                  <el-button size="small" type="primary" @click="openImageHistory">查看历史记录</el-button>
+                  <el-button size="small" @click="clearPendingTask('img2img')">关闭提示</el-button>
+                </div>
+              </template>
+            </el-alert>
 
             <div v-if="i2iError" class="err-block">
               <el-icon><WarningFilled /></el-icon>
@@ -875,7 +957,12 @@ watch(activeTab, (v) => {
             </div>
             <div v-else-if="i2iSending" class="stage loading">
               <div class="orb"><el-icon class="spin"><Loading /></el-icon></div>
-              <div class="stage-title">正在生成…</div>
+              <div class="stage-title">正在提交任务…</div>
+            </div>
+            <div v-else-if="pendingImageTask?.mode === 'img2img'" class="stage">
+              <div class="stage-art">🧪</div>
+              <div class="stage-title">图生图任务已创建</div>
+              <div class="stage-sub">刷新图片任务历史即可查看处理进度与最终图片。</div>
             </div>
             <div v-else-if="i2iResult.length === 0" class="stage">
               <div class="stage-art">🎨</div>
@@ -1346,6 +1433,18 @@ watch(activeTab, (v) => {
   display: flex; align-items: center; gap: 8px;
   white-space: pre-wrap; word-break: break-word;
   border: 1px solid var(--el-color-danger-light-5);
+}
+
+.task-tip {
+  margin-bottom: 14px;
+  border-radius: 10px;
+}
+
+.task-tip-actions {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .result-grid {

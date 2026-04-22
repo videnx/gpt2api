@@ -241,6 +241,7 @@ export interface PlayImageRequest {
   prompt: string
   n?: number
   size?: string
+  async?: boolean
   reference_images?: string[] // base64 data:image/png;base64,... 支持多张参考图
 }
 
@@ -253,6 +254,7 @@ export interface PlayImageData {
 export interface PlayImageResponse {
   created: number
   task_id?: string
+  status?: 'queued' | 'dispatched' | 'running' | 'success' | 'failed' | string
   data: PlayImageData[]
   /** true = 本次账号未命中 IMG2 灰度,返回的是 IMG1 预览图。前端应给用户软提示。 */
   is_preview?: boolean

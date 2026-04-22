@@ -5,6 +5,7 @@ import {
   listMyModels,
   listMyUsageLogs,
   listMyImageTasks,
+  getMyImageTask,
   getMyUsageStats,
   type SimpleModel,
   type UsageItem,
@@ -69,6 +70,9 @@ const imageTasks = ref<ImageTask[]>([])
 const imagePage = ref({ limit: 12, offset: 0 })
 const imageLoading = ref(false)
 const hasMoreImage = ref(false)
+const taskDetailVisible = ref(false)
+const taskDetailLoading = ref(false)
+const selectedTask = ref<ImageTask | null>(null)
 
 async function loadImageTasks(reset = true) {
   imageLoading.value = true
@@ -92,6 +96,16 @@ async function loadImageTasks(reset = true) {
 function imageLoadMore() {
   imagePage.value.offset += imagePage.value.limit
   loadImageTasks(false)
+}
+
+async function openTaskDetail(taskID: string) {
+  taskDetailVisible.value = true
+  taskDetailLoading.value = true
+  try {
+    selectedTask.value = await getMyImageTask(taskID)
+  } finally {
+    taskDetailLoading.value = false
+  }
 }
 
 // ---------- SDK 代码示例 ----------
@@ -338,7 +352,7 @@ onMounted(async () => {
           </div>
           <div v-loading="imageLoading">
             <div v-if="imageTasks.length === 0 && !imageLoading" class="empty">
-              暂无图片任务,复制上方代码调用一次即可生成记录。
+              暂无图片任务。异步创建后的任务也会出现在这里,可手动刷新查看进度。
             </div>
             <div class="grid">
               <el-card
@@ -361,6 +375,10 @@ onMounted(async () => {
                     <span>{{ t.size }}</span>
                     <span class="mute">n={{ t.n }}</span>
                   </div>
+                  <div class="task-id-row">
+                    <span class="task-id" :title="t.task_id">{{ t.task_id }}</span>
+                    <el-button size="small" text type="primary" @click="openTaskDetail(t.task_id)">查看详情</el-button>
+                  </div>
                   <div class="foot">
                     <span class="mute">{{ formatDateTime(t.created_at) }}</span>
                     <span class="credit">{{ formatCredit(t.credit_cost) }} 积分</span>
@@ -376,6 +394,29 @@ onMounted(async () => {
         </div>
       </el-tab-pane>
     </el-tabs>
+    <el-drawer v-model="taskDetailVisible" title="图片任务详情" size="480px">
+      <div v-loading="taskDetailLoading" class="task-detail">
+        <template v-if="selectedTask">
+          <div class="detail-row"><span class="k">任务 ID</span><code>{{ selectedTask.task_id }}</code></div>
+          <div class="detail-row"><span class="k">状态</span><el-tag size="small" :type="statusTag(selectedTask.status)">{{ selectedTask.status }}</el-tag></div>
+          <div class="detail-row"><span class="k">尺寸</span><span>{{ selectedTask.size }}</span></div>
+          <div class="detail-row"><span class="k">张数</span><span>{{ selectedTask.n }}</span></div>
+          <div class="detail-row"><span class="k">创建时间</span><span>{{ formatDateTime(selectedTask.created_at) }}</span></div>
+          <div class="detail-row" v-if="selectedTask.finished_at"><span class="k">完成时间</span><span>{{ formatDateTime(selectedTask.finished_at) }}</span></div>
+          <div class="detail-row" v-if="selectedTask.error"><span class="k">错误</span><span class="err">{{ selectedTask.error }}</span></div>
+          <div class="detail-col">
+            <div class="k">Prompt</div>
+            <div class="prompt-box">{{ selectedTask.prompt || '(无 prompt)' }}</div>
+          </div>
+          <div class="detail-col" v-if="selectedTask.image_urls?.length">
+            <div class="k">结果图片</div>
+            <div class="detail-images">
+              <img v-for="(url, idx) in selectedTask.image_urls" :key="idx" :src="url" :alt="`${selectedTask.task_id}-${idx}`" />
+            </div>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -425,6 +466,14 @@ onMounted(async () => {
 .mute { color: var(--el-text-color-secondary); }
 .pager { margin-top: 12px; display: flex; justify-content: flex-end; }
 .empty { padding: 24px 0; color: var(--el-text-color-secondary); text-align: center; }
+.task-id-row { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-id {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px;
@@ -451,6 +500,43 @@ onMounted(async () => {
     color: var(--el-color-danger); font-size: 12px; margin-top: 6px;
     background: var(--el-color-danger-light-9); padding: 4px 6px; border-radius: 4px;
     white-space: pre-wrap; word-break: break-word;
+  }
+}
+
+.task-detail { display: grid; gap: 12px; }
+.detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  .k { min-width: 72px; color: var(--el-text-color-secondary); }
+  code {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--el-fill-color-light);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+}
+.detail-col { display: grid; gap: 8px; }
+.prompt-box {
+  background: var(--el-fill-color-light);
+  border-radius: 8px;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
+.detail-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  img {
+    width: 100%;
+    border-radius: 10px;
+    border: 1px solid var(--el-border-color-lighter);
   }
 }
 

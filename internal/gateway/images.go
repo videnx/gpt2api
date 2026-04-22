@@ -43,8 +43,14 @@ type chatMsg = chatgpt.ChatMessage
 //	GET  /v1/images/tasks/:id         查询历史任务(按 task_id)
 type ImagesHandler struct {
 	*Handler
-	Runner *image.Runner
-	DAO    *image.DAO
+	Runner interface {
+		Run(ctx context.Context, opt image.RunOptions) *image.RunResult
+	}
+	DAO interface {
+		Create(ctx context.Context, t *image.Task) error
+		Get(ctx context.Context, taskID string) (*image.Task, error)
+		UpdateCost(ctx context.Context, taskID string, cost int64) error
+	}
 	// ImageAccResolver 可选:代理下载上游图片时用于解出账号 AT/cookies/proxy。
 	// 未注入时 /p/img 路径会返回 503。
 	ImageAccResolver ImageAccountResolver
@@ -63,6 +69,7 @@ type ImageGenRequest struct {
 	Prompt          string   `json:"prompt"`
 	N               int      `json:"n"`
 	Size            string   `json:"size"`
+	Async           bool     `json:"async,omitempty"`
 	Quality         string   `json:"quality,omitempty"`
 	Style           string   `json:"style,omitempty"`
 	ResponseFormat  string   `json:"response_format,omitempty"` // url | b64_json(暂仅支持 url)
@@ -82,6 +89,7 @@ type ImageGenResponse struct {
 	Created int64          `json:"created"`
 	Data    []ImageGenData `json:"data"`
 	TaskID  string         `json:"task_id,omitempty"`
+	Status  string         `json:"status,omitempty"`
 	// IsPreview=true 表示本次账号未命中 IMG2 灰度,返回的是 IMG1 预览图。
 	// 前端可据此给用户一个"本次未使用 IMG2 生成"之类的软提示。
 	IsPreview bool `json:"is_preview,omitempty"`
@@ -127,12 +135,13 @@ func (h *ImagesHandler) ImageGenerations(c *gin.Context) {
 		IP:        c.ClientIP(),
 		UA:        c.Request.UserAgent(),
 	}
+	skipUsageWrite := false
 	defer func() {
 		rec.DurationMs = int(time.Since(startAt).Milliseconds())
 		if rec.Status == "" {
 			rec.Status = usage.StatusFailed
 		}
-		if h.Usage != nil {
+		if !skipUsageWrite && h.Usage != nil {
 			h.Usage.Write(rec)
 		}
 	}()
@@ -218,6 +227,9 @@ func (h *ImagesHandler) ImageGenerations(c *gin.Context) {
 		Status:          image.StatusDispatched,
 		EstimatedCredit: cost,
 	}
+	if req.Async {
+		task.Status = image.StatusQueued
+	}
 	if h.DAO != nil {
 		if err := h.DAO.Create(c.Request.Context(), task); err != nil {
 			refund("billing_error")
@@ -231,6 +243,44 @@ func (h *ImagesHandler) ImageGenerations(c *gin.Context) {
 	if err != nil {
 		refund("invalid_request_error")
 		openAIError(c, http.StatusBadRequest, "invalid_reference_image", "参考图解析失败:"+err.Error())
+		return
+	}
+
+	// 5) 异步创建:立即返回 task_id,后台继续跑完整链路。
+	if req.Async {
+		skipUsageWrite = true
+		rec.Status = usage.StatusSuccess
+		runOpt := image.RunOptions{
+			TaskID:        taskID,
+			UserID:        ak.UserID,
+			KeyID:         ak.ID,
+			ModelID:       m.ID,
+			UpstreamModel: m.UpstreamModelSlug,
+			Prompt:        maybeAppendClaritySuffix(req.Prompt),
+			N:             req.N,
+			MaxAttempts:   2,
+			References:    refs,
+		}
+		if len(refs) > 0 {
+			runOpt.MaxAttempts = 1
+		}
+		h.runImageGenerationAsync(asyncImageJob{
+			APIKey:       ak,
+			Model:        m,
+			TaskID:       taskID,
+			RefID:        refID,
+			Cost:         cost,
+			ClientIP:     c.ClientIP(),
+			UserAgent:    c.Request.UserAgent(),
+			UsageModelID: m.ID,
+			RunOptions:   runOpt,
+		})
+		c.JSON(http.StatusAccepted, ImageGenResponse{
+			Created: time.Now().Unix(),
+			TaskID:  taskID,
+			Status:  image.StatusQueued,
+			Data:    []ImageGenData{},
+		})
 		return
 	}
 
@@ -279,7 +329,7 @@ func (h *ImagesHandler) ImageGenerations(c *gin.Context) {
 			logger.L().Error("billing settle image", zap.Error(err), zap.String("ref", refID))
 		}
 	}
-	_ = h.Keys.DAO().TouchUsage(context.Background(), ak.ID, c.ClientIP(), cost)
+	touchKeyUsage(h.Keys, ak.ID, c.ClientIP(), cost)
 
 	// 7) usage
 	rec.Status = usage.StatusSuccess
@@ -298,13 +348,73 @@ func (h *ImagesHandler) ImageGenerations(c *gin.Context) {
 		Data:      make([]ImageGenData, 0, len(res.SignedURLs)),
 	}
 	for i := range res.SignedURLs {
-		d := ImageGenData{URL: BuildImageProxyURL(taskID, i, ImageProxyTTL)}
+		d := ImageGenData{URL: image.BuildImageProxyURL(taskID, i, image.ImageProxyTTL)}
 		if i < len(res.FileIDs) {
 			d.FileID = strings.TrimPrefix(res.FileIDs[i], "sed:")
 		}
 		out.Data = append(out.Data, d)
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+type asyncImageJob struct {
+	APIKey       *apikey.APIKey
+	Model        *modelpkg.Model
+	TaskID       string
+	RefID        string
+	Cost         int64
+	ClientIP     string
+	UserAgent    string
+	UsageModelID uint64
+	RunOptions   image.RunOptions
+}
+
+func (h *ImagesHandler) runImageGenerationAsync(job asyncImageJob) {
+	go func() {
+		runCtx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+		defer cancel()
+
+		rec := &usage.Log{
+			UserID:    job.APIKey.UserID,
+			KeyID:     job.APIKey.ID,
+			RequestID: job.RefID,
+			Type:      usage.TypeImage,
+			ModelID:   job.UsageModelID,
+			IP:        job.ClientIP,
+			UA:        job.UserAgent,
+		}
+
+		res := h.Runner.Run(runCtx, job.RunOptions)
+		rec.AccountID = res.AccountID
+		rec.DurationMs = int(res.DurationMs)
+
+		if res.Status != image.StatusSuccess {
+			rec.Status = usage.StatusFailed
+			rec.ErrorCode = ifEmpty(res.ErrorCode, "upstream_error")
+			if job.Cost > 0 && h.Billing != nil {
+				_ = h.Billing.Refund(context.Background(), job.APIKey.UserID, job.APIKey.ID, job.Cost, job.RefID, "image refund")
+			}
+			if h.Usage != nil {
+				h.Usage.Write(rec)
+			}
+			return
+		}
+
+		rec.Status = usage.StatusSuccess
+		rec.CreditCost = job.Cost
+		if job.Cost > 0 && h.Billing != nil {
+			if err := h.Billing.Settle(context.Background(), job.APIKey.UserID, job.APIKey.ID, job.Cost, job.Cost, job.RefID, "image settle"); err != nil {
+				logger.L().Error("billing settle image async", zap.Error(err), zap.String("ref", job.RefID))
+			}
+		}
+		touchKeyUsage(h.Keys, job.APIKey.ID, job.ClientIP, job.Cost)
+		if h.DAO != nil {
+			_ = h.DAO.UpdateCost(context.Background(), job.TaskID, job.Cost)
+		}
+		if h.Usage != nil {
+			h.Usage.Write(rec)
+		}
+	}()
 }
 
 // ImageTask GET /v1/images/tasks/:id。
@@ -341,7 +451,7 @@ func (h *ImagesHandler) ImageTask(c *gin.Context) {
 	data := make([]ImageGenData, 0, len(urls))
 	fileIDs := t.DecodeFileIDs()
 	for i := range urls {
-		d := ImageGenData{URL: BuildImageProxyURL(t.TaskID, i, ImageProxyTTL)}
+		d := ImageGenData{URL: image.BuildImageProxyURL(t.TaskID, i, image.ImageProxyTTL)}
 		if i < len(fileIDs) {
 			d.FileID = strings.TrimPrefix(fileIDs[i], "sed:")
 		}
@@ -349,14 +459,14 @@ func (h *ImagesHandler) ImageTask(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"task_id":          t.TaskID,
-		"status":           t.Status,
-		"conversation_id":  t.ConversationID,
-		"created":          t.CreatedAt.Unix(),
-		"finished_at":      nullableUnix(t.FinishedAt),
-		"error":            t.Error,
-		"credit_cost":      t.CreditCost,
-		"data":             data,
+		"task_id":         t.TaskID,
+		"status":          t.Status,
+		"conversation_id": t.ConversationID,
+		"created":         t.CreatedAt.Unix(),
+		"finished_at":     nullableUnix(t.FinishedAt),
+		"error":           t.Error,
+		"credit_cost":     t.CreditCost,
+		"data":            data,
 	})
 }
 
@@ -475,7 +585,7 @@ func (h *ImagesHandler) handleChatAsImage(c *gin.Context, rec *usage.Log, ak *ap
 	if cost > 0 {
 		_ = h.Billing.Settle(context.Background(), ak.UserID, ak.ID, cost, cost, refID, "chat->image settle")
 	}
-	_ = h.Keys.DAO().TouchUsage(context.Background(), ak.ID, c.ClientIP(), cost)
+	touchKeyUsage(h.Keys, ak.ID, c.ClientIP(), cost)
 	if h.DAO != nil {
 		_ = h.DAO.UpdateCost(c.Request.Context(), taskID, cost)
 	}
@@ -494,7 +604,7 @@ func (h *ImagesHandler) handleChatAsImage(c *gin.Context, rec *usage.Log, ak *ap
 		if i > 0 {
 			sb.WriteString("\n\n")
 		}
-		sb.WriteString(fmt.Sprintf("![generated](%s)", BuildImageProxyURL(taskID, i, ImageProxyTTL)))
+		sb.WriteString(fmt.Sprintf("![generated](%s)", image.BuildImageProxyURL(taskID, i, image.ImageProxyTTL)))
 	}
 	resp := ChatCompletionResponse{
 		ID:      "chatcmpl-" + uuid.NewString(),
@@ -795,7 +905,7 @@ func (h *ImagesHandler) ImageEdits(c *gin.Context) {
 			logger.L().Error("billing settle image-edit", zap.Error(err), zap.String("ref", refID))
 		}
 	}
-	_ = h.Keys.DAO().TouchUsage(context.Background(), ak.ID, c.ClientIP(), cost)
+	touchKeyUsage(h.Keys, ak.ID, c.ClientIP(), cost)
 
 	rec.Status = usage.StatusSuccess
 	rec.CreditCost = cost
@@ -810,7 +920,7 @@ func (h *ImagesHandler) ImageEdits(c *gin.Context) {
 		Data:      make([]ImageGenData, 0, len(res.SignedURLs)),
 	}
 	for i := range res.SignedURLs {
-		d := ImageGenData{URL: BuildImageProxyURL(taskID, i, ImageProxyTTL)}
+		d := ImageGenData{URL: image.BuildImageProxyURL(taskID, i, image.ImageProxyTTL)}
 		if i < len(res.FileIDs) {
 			d.FileID = strings.TrimPrefix(res.FileIDs[i], "sed:")
 		}

@@ -1,12 +1,12 @@
 // Package gateway 实现 OpenAI 兼容的 /v1/* 入口。
 //
 // 职责:
-//   1. 鉴权(API Key,IP/模型白名单)
-//   2. 查模型 → 预扣积分
-//   3. 通过调度器拿账号 Lease
-//   4. 转译请求体 → 调用 chatgpt.com 上游
-//   5. 转译响应(流式 or 聚合) → OpenAI 协议
-//   6. 结算(真实 tokens) / 失败退款 / 释放账号锁 / 更新风控状态
+//  1. 鉴权(API Key,IP/模型白名单)
+//  2. 查模型 → 预扣积分
+//  3. 通过调度器拿账号 Lease
+//  4. 转译请求体 → 调用 chatgpt.com 上游
+//  5. 转译响应(流式 or 聚合) → OpenAI 协议
+//  6. 结算(真实 tokens) / 失败退款 / 释放账号锁 / 更新风控状态
 package gateway
 
 import (
@@ -36,9 +36,16 @@ import (
 
 // Handler 聚合网关需要的所有依赖。
 type Handler struct {
-	Models    *modelpkg.Registry
-	Keys      *apikey.Service
-	Billing   *billing.Engine
+	Models interface {
+		BySlug(ctx context.Context, slug string) (*modelpkg.Model, error)
+		ListEnabled(ctx context.Context) ([]*modelpkg.Model, error)
+	}
+	Keys    *apikey.Service
+	Billing interface {
+		PreDeduct(ctx context.Context, userID, keyID uint64, amount int64, refID, remark string) error
+		Refund(ctx context.Context, userID, keyID uint64, amount int64, refID, remark string) error
+		Settle(ctx context.Context, userID, keyID uint64, frozenAmount, actualAmount int64, refID, remark string) error
+	}
 	Scheduler *scheduler.Scheduler
 	Groups    *user.GroupCache
 	Limiter   *ratelimit.Limiter
@@ -54,6 +61,13 @@ type Handler struct {
 		GatewayUpstreamTimeoutSec() int
 		GatewaySSEReadTimeoutSec() int
 	}
+}
+
+func touchKeyUsage(keys *apikey.Service, keyID uint64, ip string, delta int64) {
+	if keys == nil {
+		return
+	}
+	_ = keys.DAO().TouchUsage(context.Background(), keyID, ip, delta)
 }
 
 // upstreamTimeout 返回当前应使用的上游非流式超时。未注入时回退 60s。
@@ -388,7 +402,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	if err := h.Billing.Settle(context.Background(), ak.UserID, ak.ID, estCost, actual, refID, "chat settle"); err != nil {
 		logger.L().Error("billing settle", zap.Error(err), zap.String("ref", refID))
 	}
-	_ = h.Keys.DAO().TouchUsage(context.Background(), ak.ID, c.ClientIP(), actual)
+	touchKeyUsage(h.Keys, ak.ID, c.ClientIP(), actual)
 
 	// 10) TPM 差额补偿:真实 tokens 可能低于估算,这里可以 adjust 还桶。
 	if h.Limiter != nil {

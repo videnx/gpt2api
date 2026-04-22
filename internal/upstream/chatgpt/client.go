@@ -301,7 +301,7 @@ func (c *Client) ChatRequirements(ctx context.Context) (*ChatRequirementsResp, e
 	c.commonHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := c.hc.Do(req)
+	res, err := c.doShortRequest(req, "chat-requirements")
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +371,7 @@ func (c *Client) ChatRequirementsPrepare(ctx context.Context) (*ChatRequirements
 	c.commonHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := c.hc.Do(req)
+	res, err := c.doShortRequest(req, "chat-requirements/prepare")
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +414,7 @@ func (c *Client) ChatRequirementsFinalize(
 	c.commonHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := c.hc.Do(req)
+	res, err := c.doShortRequest(req, "chat-requirements/finalize")
 	if err != nil {
 		return "", "", err
 	}
@@ -431,6 +431,64 @@ func (c *Client) ChatRequirementsFinalize(
 		return "", "", fmt.Errorf("decode chat-requirements/finalize: %w", err)
 	}
 	return out.Token, out.Persona, nil
+}
+
+func (c *Client) doShortRequest(req *http.Request, op string) (*http.Response, error) {
+	const maxAttempts = 2
+	const retryDelay = 250 * time.Millisecond
+
+	baseReq := req
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		currentReq := baseReq
+		if attempt > 1 {
+			cloned, err := cloneRequestForRetry(baseReq)
+			if err != nil {
+				return nil, err
+			}
+			currentReq = cloned
+		}
+
+		res, err := c.hc.Do(currentReq)
+		if err == nil {
+			if attempt > 1 {
+				loggerL().Info("short request recovered after retry",
+					zap.String("op", op),
+					zap.Int("attempt", attempt))
+			}
+			return res, nil
+		}
+		if attempt == maxAttempts || !shouldRetryShortRequest(err) {
+			return nil, err
+		}
+		loggerL().Warn("short request failed, retrying once",
+			zap.String("op", op),
+			zap.Int("attempt", attempt),
+			zap.Error(err))
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return nil, req.Context().Err()
+		case <-timer.C:
+		}
+	}
+	return nil, errors.New("unreachable")
+}
+
+func shouldRetryShortRequest(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(err.Error()))
+	return low == "eof" ||
+		strings.Contains(low, "unexpected eof") ||
+		strings.Contains(low, "connection reset by peer") ||
+		strings.Contains(low, "read connect response") ||
+		strings.Contains(low, "proxy connect") ||
+		strings.Contains(low, "proxyconnect")
 }
 
 // ChatRequirementsV2 是 sentinel 协议的新统一入口。
