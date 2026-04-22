@@ -115,6 +115,11 @@ func (s *Service) Get(ctx context.Context, id uint64) (*Proxy, error) {
 	return s.dao.GetByID(ctx, id)
 }
 
+// FindByEndpoint 按 scheme+host+port+username 查现存代理,供账号导入复用代理记录。
+func (s *Service) FindByEndpoint(ctx context.Context, scheme, host string, port int, username string) (*Proxy, error) {
+	return s.dao.FindByEndpoint(ctx, scheme, host, port, username)
+}
+
 func (s *Service) List(ctx context.Context, offset, limit int) ([]*Proxy, int64, error) {
 	return s.dao.List(ctx, offset, limit)
 }
@@ -133,7 +138,7 @@ type ImportDefaults struct {
 // ImportLineResult 单行结果。Status ∈ "created" | "updated" | "skipped" | "invalid"。
 type ImportLineResult struct {
 	Line   int    `json:"line"`
-	Raw    string `json:"raw"`              // 原始输入(密码会被 *** 掉)
+	Raw    string `json:"raw"` // 原始输入(密码会被 *** 掉)
 	Status string `json:"status"`
 	ID     uint64 `json:"id,omitempty"`
 	Error  string `json:"error,omitempty"`

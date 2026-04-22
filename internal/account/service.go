@@ -4,22 +4,28 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/432539/gpt2api/internal/proxy"
 	"github.com/432539/gpt2api/pkg/crypto"
 )
 
 // Service 账号池业务。
 type Service struct {
-	dao    *DAO
-	cipher *crypto.AESGCM
+	dao      *DAO
+	cipher   *crypto.AESGCM
+	proxySvc *proxy.Service
 }
 
 func NewService(dao *DAO, cipher *crypto.AESGCM) *Service {
 	return &Service{dao: dao, cipher: cipher}
 }
+
+// SetProxyService 注入代理服务,供账号导入时按文件补建/匹配代理。
+func (s *Service) SetProxyService(ps *proxy.Service) { s.proxySvc = ps }
 
 // CreateInput 新增账号入参(明文敏感字段)。
 type CreateInput struct {
@@ -292,6 +298,76 @@ func (s *Service) DecryptCookies(ctx context.Context, accountID uint64) (string,
 // GetBinding 查账号-代理绑定。
 func (s *Service) GetBinding(ctx context.Context, accountID uint64) (*Binding, error) {
 	return s.dao.GetBinding(ctx, accountID)
+}
+
+// PrepareImportProxyIDs 把文件里的代理定义落到数据库(缺失时创建),并返回 proxy_key → proxy_id。
+func (s *Service) PrepareImportProxyIDs(ctx context.Context, items []ImportProxy) (map[string]uint64, error) {
+	if len(items) == 0 || s == nil || s.proxySvc == nil {
+		return nil, nil
+	}
+	ids := make(map[string]uint64, len(items))
+	for _, item := range items {
+		key := normalizeImportProxyKey(item.Key)
+		if key == "" {
+			continue
+		}
+		if ids[key] > 0 {
+			continue
+		}
+		existing, err := s.proxySvc.FindByEndpoint(ctx, item.Scheme, item.Host, item.Port, item.Username)
+		if err != nil && !errors.Is(err, proxy.ErrNotFound) {
+			return nil, err
+		}
+		if existing != nil {
+			ids[key] = existing.ID
+			continue
+		}
+		created, err := s.proxySvc.Create(ctx, proxy.CreateInput{
+			Scheme:   item.Scheme,
+			Host:     item.Host,
+			Port:     item.Port,
+			Username: item.Username,
+			Password: item.Password,
+			Enabled:  item.Enabled,
+			Remark:   item.Name,
+		})
+		if err != nil {
+			return nil, err
+		}
+		ids[key] = created.ID
+	}
+	return ids, nil
+}
+
+func (s *Service) importProxyID(it ImportSource, opt ImportOptions) uint64 {
+	key := normalizeImportProxyKey(it.ProxyKey)
+	if key != "" && opt.ProxyIDsByKey != nil {
+		if id := opt.ProxyIDsByKey[key]; id > 0 {
+			return id
+		}
+	}
+	return 0
+}
+
+func (s *Service) bindImportedProxyIfUnbound(ctx context.Context, accountID, proxyID uint64) (bool, error) {
+	if proxyID == 0 {
+		return false, nil
+	}
+	binding, err := s.dao.GetBinding(ctx, accountID)
+	if err != nil {
+		return false, err
+	}
+	if binding != nil {
+		return false, nil
+	}
+	if err := s.dao.SetBinding(ctx, accountID, proxyID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func normalizeImportProxyKey(key string) string {
+	return strings.TrimSpace(key)
 }
 
 // DAO 暴露给调度器使用。

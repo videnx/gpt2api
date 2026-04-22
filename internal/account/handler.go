@@ -303,7 +303,7 @@ func (h *Handler) Import(c *gin.Context) {
 		return
 	}
 
-	items, err := ParseJSONBlob(req.Text)
+	bundle, err := ParseImportBundle(req.Text)
 	if err != nil {
 		resp.BadRequest(c, "解析失败:"+err.Error())
 		return
@@ -314,13 +314,20 @@ func (h *Handler) Import(c *gin.Context) {
 		upd = *req.UpdateExisting
 	}
 
+	proxyIDsByKey, err := h.svc.PrepareImportProxyIDs(c.Request.Context(), bundle.Proxies)
+	if err != nil {
+		resp.Internal(c, "导入代理失败:"+err.Error())
+		return
+	}
+
 	opt := ImportOptions{
 		UpdateExisting:  upd,
 		DefaultClientID: req.DefaultClientID,
 		DefaultProxyID:  req.DefaultProxyID,
+		ProxyIDsByKey:   proxyIDsByKey,
 		BatchSize:       200,
 	}
-	summary := h.svc.ImportBatch(c.Request.Context(), items, opt)
+	summary := h.svc.ImportBatch(c.Request.Context(), bundle.Items, opt)
 
 	// 后台踢一次刷新(让新导入的账号尽快探测过期时间 / 额度)
 	if h.refresher != nil {

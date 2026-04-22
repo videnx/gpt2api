@@ -99,6 +99,7 @@ func main() {
 
 	accDAO := account.NewDAO(sqldb)
 	accSvc := account.NewService(accDAO, cipher)
+	accSvc.SetProxyService(proxySvc)
 
 	keyDAO := apikey.NewDAO(sqldb)
 	keySvc := apikey.NewService(keyDAO)
