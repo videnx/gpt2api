@@ -3,10 +3,12 @@ import type { Account } from '@/api/accounts'
 export interface AccountSyncSource {
   id: number
   name: string
+  protocol: string
   base_url: string
+  base_path: string
   enabled: boolean
   notes: string
-  has_sync_key: boolean
+  has_admin_key: boolean
   created_at: string
   updated_at: string
 }
@@ -14,29 +16,37 @@ export interface AccountSyncSource {
 export interface AccountSyncSourceUpsert {
   name: string
   base_url: string
-  sync_key?: string
+  admin_key?: string
   enabled?: boolean
   notes?: string
 }
 
 export interface AccountSyncPreviewRemote {
   id: number
-  email: string
-  client_id: string
-  chatgpt_account_id: string
-  account_type: string
-  plan_type: string
+  name: string
+  platform: string
+  type: string
   status: string
   notes: string
-  has_rt: boolean
-  has_st: boolean
-  token_expires_at?: string
+  schedulable: boolean
+  current_concurrency?: number
+  error_message?: string
+  group_ids?: number[]
+  groups?: Array<{ id: number; name: string }>
+  credentials: {
+    email: string
+    client_id: string
+    plan_type: string
+    expires_at?: string
+    access_token?: string
+    refresh_token?: string
+  }
   updated_at?: string
 }
 
 export interface AccountSyncPreviewItem {
   remote: AccountSyncPreviewRemote
-  status: 'new' | 'linked' | 'email_conflict'
+  status: 'new' | 'linked' | 'email_conflict' | 'missing_access_token' | 'missing_email'
   local_account_id?: number
   local_email?: string
   source_name?: string

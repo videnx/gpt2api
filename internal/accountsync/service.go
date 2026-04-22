@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,18 +17,21 @@ import (
 )
 
 type Service struct {
-	dao        *DAO
-	accountSvc *account.Service
-	cipher     *crypto.AESGCM
-	client     *Client
+	dao          *DAO
+	accountSvc   *account.Service
+	cipher       *crypto.AESGCM
+	client       *Client
+	cacheMu      sync.RWMutex
+	previewCache map[uint64]map[uint64]UpstreamAccountItem
 }
 
 func NewService(dao *DAO, accountSvc *account.Service, cipher *crypto.AESGCM) *Service {
 	return &Service{
-		dao:        dao,
-		accountSvc: accountSvc,
-		cipher:     cipher,
-		client:     NewClient(),
+		dao:          dao,
+		accountSvc:   accountSvc,
+		cipher:       cipher,
+		client:       NewClient(),
+		previewCache: map[uint64]map[uint64]UpstreamAccountItem{},
 	}
 }
 
@@ -36,23 +40,28 @@ func (s *Service) ListSources(ctx context.Context) ([]*SyncSource, error) {
 }
 
 func (s *Service) CreateSource(ctx context.Context, input SourceUpsertInput) (*SyncSource, error) {
-	if strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.BaseURL) == "" || strings.TrimSpace(input.SyncKey) == "" {
-		return nil, errors.New("name、base_url、sync_key 不能为空")
+	if strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.BaseURL) == "" || strings.TrimSpace(input.AdminKey) == "" {
+		return nil, errors.New("name、base_url、admin_key 不能为空")
 	}
-	keyEnc, err := s.cipher.EncryptString(strings.TrimSpace(input.SyncKey))
+
+	adminKeyEnc, err := s.cipher.EncryptString(strings.TrimSpace(input.AdminKey))
 	if err != nil {
 		return nil, err
 	}
+
 	enabled := true
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+
 	row := &SyncSource{
-		Name:       strings.TrimSpace(input.Name),
-		BaseURL:    normalizeBaseURL(input.BaseURL),
-		SyncKeyEnc: keyEnc,
-		Enabled:    enabled,
-		Notes:      strings.TrimSpace(input.Notes),
+		Name:        strings.TrimSpace(input.Name),
+		Protocol:    SourceProtocolSub2APIAdmin,
+		BaseURL:     normalizeBaseURL(input.BaseURL),
+		BasePath:    "/api/v1",
+		AdminKeyEnc: adminKeyEnc,
+		Enabled:     enabled,
+		Notes:       strings.TrimSpace(input.Notes),
 	}
 	id, err := s.dao.CreateSource(ctx, row)
 	if err != nil {
@@ -66,26 +75,31 @@ func (s *Service) UpdateSource(ctx context.Context, id uint64, input SourceUpser
 	if err != nil {
 		return nil, err
 	}
+
 	if trimmed := strings.TrimSpace(input.Name); trimmed != "" {
 		row.Name = trimmed
 	}
 	if trimmed := strings.TrimSpace(input.BaseURL); trimmed != "" {
 		row.BaseURL = normalizeBaseURL(trimmed)
 	}
+	row.Protocol = SourceProtocolSub2APIAdmin
+	row.BasePath = "/api/v1"
 	row.Notes = strings.TrimSpace(input.Notes)
 	if input.Enabled != nil {
 		row.Enabled = *input.Enabled
 	}
-	replaceSyncKey := false
-	if trimmed := strings.TrimSpace(input.SyncKey); trimmed != "" {
-		keyEnc, err := s.cipher.EncryptString(trimmed)
+
+	replaceAdminKey := false
+	if trimmed := strings.TrimSpace(input.AdminKey); trimmed != "" {
+		adminKeyEnc, err := s.cipher.EncryptString(trimmed)
 		if err != nil {
 			return nil, err
 		}
-		row.SyncKeyEnc = keyEnc
-		replaceSyncKey = true
+		row.AdminKeyEnc = adminKeyEnc
+		replaceAdminKey = true
 	}
-	if err := s.dao.UpdateSource(ctx, row, replaceSyncKey); err != nil {
+
+	if err := s.dao.UpdateSource(ctx, row, replaceAdminKey); err != nil {
 		return nil, err
 	}
 	return s.dao.GetSourceByID(ctx, id)
@@ -96,10 +110,11 @@ func (s *Service) DeleteSource(ctx context.Context, id uint64) error {
 }
 
 func (s *Service) BuildPreview(ctx context.Context, input PreviewInput) (*PreviewPayload, error) {
-	source, syncKey, err := s.getSourceWithKey(ctx, input.SyncSourceID)
+	source, adminKey, err := s.getSourceWithKey(ctx, input.SyncSourceID)
 	if err != nil {
 		return nil, err
 	}
+
 	page := input.Page
 	if page <= 0 {
 		page = 1
@@ -112,26 +127,42 @@ func (s *Service) BuildPreview(ctx context.Context, input PreviewInput) (*Previe
 		pageSize = 200
 	}
 
-	items, total, currentPage, currentPageSize, err := s.client.ListAccounts(ctx, source.BaseURL, syncKey, page, pageSize, input.Keyword)
+	items, total, currentPage, currentPageSize, err := s.client.ListAccounts(
+		ctx,
+		source.BaseURL,
+		source.BasePath,
+		adminKey,
+		page,
+		pageSize,
+		input.Keyword,
+	)
 	if err != nil {
 		return nil, err
 	}
+	s.storePreviewCache(source.ID, items)
+
 	result := make([]PreviewItem, 0, len(items))
 	for _, remote := range items {
+		remoteEmail := strings.TrimSpace(remote.Email())
+		hasAccessToken := remote.HasAccessToken()
+		hasEmail := remoteEmail != ""
+
 		linked, err := s.dao.GetLocalBySyncIdentity(ctx, source.ID, remote.ID)
 		if err != nil {
 			return nil, err
 		}
+
 		conflict := false
 		var conflictRow *account.Account
-		if linked == nil && strings.TrimSpace(remote.Email) != "" {
-			conflictRow, err = s.dao.GetAnyAccountByEmail(ctx, strings.TrimSpace(remote.Email))
+		if linked == nil && hasAccessToken && hasEmail {
+			conflictRow, err = s.dao.GetAnyAccountByEmail(ctx, remoteEmail)
 			if err != nil {
 				return nil, err
 			}
 			conflict = conflictRow != nil
 		}
-		status := resolvePreviewStatus(linked != nil, conflict)
+
+		status := resolvePreviewStatus(linked != nil, conflict, hasAccessToken, hasEmail)
 		item := PreviewItem{
 			Remote:     remote,
 			Status:     status,
@@ -163,14 +194,21 @@ func (s *Service) ApplyPreview(ctx context.Context, input ApplyInput) (*ApplyRes
 	if len(input.AccountIDs) == 0 {
 		return nil, errors.New("account_ids 不能为空")
 	}
-	source, syncKey, err := s.getSourceWithKey(ctx, input.SyncSourceID)
+
+	source, adminKey, err := s.getSourceWithKey(ctx, input.SyncSourceID)
 	if err != nil {
 		return nil, err
 	}
-	remoteRows, err := s.client.PullAccounts(ctx, source.BaseURL, syncKey, input.AccountIDs)
-	if err != nil {
-		return nil, err
+
+	remoteRows := s.loadPreviewCache(input.SyncSourceID, input.AccountIDs)
+	if len(remoteRows) != len(input.AccountIDs) {
+		remoteRows, err = s.fetchAccountsByIDs(ctx, source, adminKey, input.AccountIDs, "")
+		if err != nil {
+			return nil, err
+		}
+		s.storePreviewCache(source.ID, remoteRows)
 	}
+
 	result := &ApplyResult{
 		Items: make([]ApplyResultItem, 0, len(remoteRows)),
 	}
@@ -225,7 +263,7 @@ func (s *Service) ResyncAccount(ctx context.Context, accountID uint64) (*account
 	return s.dao.GetLocalByID(ctx, accountID)
 }
 
-func (s *Service) TryAutoSyncAccount(ctx context.Context, accountID uint64, reason string) (bool, error) {
+func (s *Service) TryAutoSyncAccount(ctx context.Context, accountID uint64, _ string) (bool, error) {
 	return s.resyncAccount(ctx, accountID, true)
 }
 
@@ -237,20 +275,28 @@ func (s *Service) resyncAccount(ctx context.Context, accountID uint64, credentia
 	if local.SourceKind != account.SourceKindGPT2APISync || !local.SyncSourceID.Valid || !local.SyncSourceAccountID.Valid {
 		return false, nil
 	}
-	source, syncKey, err := s.getSourceWithKey(ctx, uint64(local.SyncSourceID.Int64))
+
+	source, adminKey, err := s.getSourceWithKey(ctx, uint64(local.SyncSourceID.Int64))
 	if err != nil {
 		_ = s.dao.RecordSourceSyncResult(ctx, accountID, err.Error())
 		return false, err
 	}
-	remoteRows, err := s.client.PullAccounts(ctx, source.BaseURL, syncKey, []uint64{uint64(local.SyncSourceAccountID.Int64)})
-	if err != nil {
-		_ = s.dao.RecordSourceSyncResult(ctx, accountID, err.Error())
-		return false, err
+
+	targetID := uint64(local.SyncSourceAccountID.Int64)
+	remoteRows := s.loadPreviewCache(source.ID, []uint64{targetID})
+	if len(remoteRows) == 0 {
+		remoteRows, err = s.fetchAccountsByIDs(ctx, source, adminKey, []uint64{targetID}, local.Email)
+		if err != nil {
+			_ = s.dao.RecordSourceSyncResult(ctx, accountID, err.Error())
+			return false, err
+		}
+		s.storePreviewCache(source.ID, remoteRows)
 	}
 	if len(remoteRows) == 0 {
 		_ = s.dao.RecordSourceSyncResult(ctx, accountID, "上游未返回目标账号")
 		return false, errors.New("上游未返回目标账号")
 	}
+
 	_, _, _, err = s.applyRemoteAccount(ctx, source, remoteRows[0], credentialsOnly)
 	if err != nil {
 		_ = s.dao.RecordSourceSyncResult(ctx, accountID, err.Error())
@@ -259,10 +305,20 @@ func (s *Service) resyncAccount(ctx context.Context, accountID uint64, credentia
 	return true, nil
 }
 
-func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, remote UpstreamPulledAccount, credentialsOnly bool) (ApplyResultItem, bool, bool, error) {
+func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, remote UpstreamAccountItem, credentialsOnly bool) (ApplyResultItem, bool, bool, error) {
 	item := ApplyResultItem{
 		RemoteAccountID: remote.ID,
-		Email:           strings.TrimSpace(remote.Email),
+		Email:           strings.TrimSpace(remote.Email()),
+	}
+	if !remote.HasAccessToken() {
+		item.Status = "skipped"
+		item.Reason = PreviewStatusMissingToken
+		return item, false, false, nil
+	}
+	if item.Email == "" {
+		item.Status = "skipped"
+		item.Reason = PreviewStatusMissingEmail
+		return item, false, false, nil
 	}
 
 	linked, err := s.dao.GetLocalBySyncIdentity(ctx, source.ID, remote.ID)
@@ -297,10 +353,10 @@ func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, re
 			TokenExpiresAt:      tokenExpiresAt,
 			OAISessionID:        "",
 			OAIDeviceID:         uuid.NewString(),
-			ClientID:            firstNonEmpty(strings.TrimSpace(remote.ClientID), "app_EMoamEEZ73f0CkXaXp7hrann"),
-			ChatGPTAccountID:    strings.TrimSpace(remote.ChatGPTAccountID),
-			AccountType:         firstNonEmpty(strings.TrimSpace(remote.AccountType), "codex"),
-			PlanType:            firstNonEmpty(strings.TrimSpace(remote.PlanType), "plus"),
+			ClientID:            firstNonEmpty(strings.TrimSpace(remote.Credentials.ClientID), "app_EMoamEEZ73f0CkXaXp7hrann"),
+			ChatGPTAccountID:    "",
+			AccountType:         firstNonEmpty(strings.TrimSpace(remote.Type), "oauth"),
+			PlanType:            firstNonEmpty(strings.TrimSpace(remote.Credentials.PlanType), "plus"),
 			DailyImageQuota:     100,
 			Status:              firstNonEmpty(strings.TrimSpace(remote.Status), account.StatusHealthy),
 			SourceKind:          account.SourceKindGPT2APISync,
@@ -326,12 +382,12 @@ func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, re
 	linked.TokenExpiresAt = tokenExpiresAt
 	linked.LastSourceSyncAt = now
 	linked.LastSourceSyncError = ""
+
 	if !credentialsOnly {
 		linked.Email = item.Email
-		linked.ClientID = firstNonEmpty(strings.TrimSpace(remote.ClientID), linked.ClientID, "app_EMoamEEZ73f0CkXaXp7hrann")
-		linked.ChatGPTAccountID = firstNonEmpty(strings.TrimSpace(remote.ChatGPTAccountID), linked.ChatGPTAccountID)
-		linked.AccountType = firstNonEmpty(strings.TrimSpace(remote.AccountType), linked.AccountType, "codex")
-		linked.PlanType = firstNonEmpty(strings.TrimSpace(remote.PlanType), linked.PlanType, "plus")
+		linked.ClientID = firstNonEmpty(strings.TrimSpace(remote.Credentials.ClientID), linked.ClientID, "app_EMoamEEZ73f0CkXaXp7hrann")
+		linked.AccountType = firstNonEmpty(strings.TrimSpace(remote.Type), linked.AccountType, "oauth")
+		linked.PlanType = firstNonEmpty(strings.TrimSpace(remote.Credentials.PlanType), linked.PlanType, "plus")
 		linked.Status = firstNonEmpty(strings.TrimSpace(remote.Status), linked.Status, account.StatusHealthy)
 		linked.Notes = strings.TrimSpace(remote.Notes)
 		if err := s.dao.UpdateLocalSyncedAccount(ctx, linked); err != nil {
@@ -342,6 +398,7 @@ func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, re
 			return item, false, false, err
 		}
 	}
+
 	item.Status = "updated"
 	item.LocalAccountID = linked.ID
 	return item, false, true, nil
@@ -355,24 +412,35 @@ func (s *Service) getSourceWithKey(ctx context.Context, sourceID uint64) (*SyncS
 	if !source.Enabled {
 		return nil, "", errors.New("同步来源已禁用")
 	}
-	syncKey, err := s.cipher.DecryptString(source.SyncKeyEnc)
+
+	adminKeyEnc := source.AdminKeyEnc
+	if strings.TrimSpace(adminKeyEnc) == "" {
+		adminKeyEnc = source.SyncKeyEnc
+	}
+	adminKey, err := s.cipher.DecryptString(adminKeyEnc)
 	if err != nil {
 		return nil, "", err
 	}
-	if strings.TrimSpace(syncKey) == "" {
-		return nil, "", errors.New("同步来源缺少 sync key")
+	if strings.TrimSpace(adminKey) == "" {
+		return nil, "", errors.New("同步来源缺少 admin key")
 	}
-	return source, syncKey, nil
+	if strings.TrimSpace(source.Protocol) == "" {
+		source.Protocol = SourceProtocolSub2APIAdmin
+	}
+	if strings.TrimSpace(source.BasePath) == "" {
+		source.BasePath = "/api/v1"
+	}
+	return source, adminKey, nil
 }
 
-func (s *Service) encryptRemoteSecrets(remote UpstreamPulledAccount) (string, sql.NullString, sql.NullString, sql.NullTime, error) {
-	authEnc, err := s.cipher.EncryptString(strings.TrimSpace(remote.AuthToken))
+func (s *Service) encryptRemoteSecrets(remote UpstreamAccountItem) (string, sql.NullString, sql.NullString, sql.NullTime, error) {
+	authEnc, err := s.cipher.EncryptString(strings.TrimSpace(remote.Credentials.AccessToken))
 	if err != nil {
 		return "", sql.NullString{}, sql.NullString{}, sql.NullTime{}, err
 	}
 
 	var refreshEnc sql.NullString
-	if trimmed := strings.TrimSpace(remote.RefreshToken); trimmed != "" {
+	if trimmed := strings.TrimSpace(remote.Credentials.RefreshToken); trimmed != "" {
 		value, err := s.cipher.EncryptString(trimmed)
 		if err != nil {
 			return "", sql.NullString{}, sql.NullString{}, sql.NullTime{}, err
@@ -381,26 +449,89 @@ func (s *Service) encryptRemoteSecrets(remote UpstreamPulledAccount) (string, sq
 	}
 
 	var sessionEnc sql.NullString
-	if trimmed := strings.TrimSpace(remote.SessionToken); trimmed != "" {
-		value, err := s.cipher.EncryptString(trimmed)
-		if err != nil {
-			return "", sql.NullString{}, sql.NullString{}, sql.NullTime{}, err
-		}
-		sessionEnc = sql.NullString{String: value, Valid: true}
-	}
 
 	var expires sql.NullTime
-	if trimmed := strings.TrimSpace(remote.TokenExpiresAt); trimmed != "" {
+	if trimmed := strings.TrimSpace(remote.Credentials.ExpiresAt); trimmed != "" {
 		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
 			expires = sql.NullTime{Time: parsed, Valid: true}
 		}
 	}
 	if !expires.Valid {
-		if parsed := parseJWTExp(strings.TrimSpace(remote.AuthToken)); !parsed.IsZero() {
+		if parsed := parseJWTExp(strings.TrimSpace(remote.Credentials.AccessToken)); !parsed.IsZero() {
 			expires = sql.NullTime{Time: parsed, Valid: true}
 		}
 	}
 	return authEnc, refreshEnc, sessionEnc, expires, nil
+}
+
+func (s *Service) storePreviewCache(sourceID uint64, items []UpstreamAccountItem) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	rows := make(map[uint64]UpstreamAccountItem, len(items))
+	for _, item := range items {
+		rows[item.ID] = item
+	}
+	s.previewCache[sourceID] = rows
+}
+
+func (s *Service) loadPreviewCache(sourceID uint64, ids []uint64) []UpstreamAccountItem {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	rows := s.previewCache[sourceID]
+	if len(rows) == 0 {
+		return nil
+	}
+	items := make([]UpstreamAccountItem, 0, len(ids))
+	for _, id := range ids {
+		item, ok := rows[id]
+		if !ok {
+			return nil
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func (s *Service) fetchAccountsByIDs(
+	ctx context.Context,
+	source *SyncSource,
+	adminKey string,
+	ids []uint64,
+	keyword string,
+) ([]UpstreamAccountItem, error) {
+	remaining := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		remaining[id] = struct{}{}
+	}
+
+	items := make([]UpstreamAccountItem, 0, len(ids))
+	page := 1
+	pageSize := 100
+	for len(remaining) > 0 {
+		rows, total, currentPage, currentPageSize, err := s.client.ListAccounts(
+			ctx,
+			source.BaseURL,
+			source.BasePath,
+			adminKey,
+			page,
+			pageSize,
+			keyword,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if _, ok := remaining[row.ID]; ok {
+				items = append(items, row)
+				delete(remaining, row.ID)
+			}
+		}
+		if int64(currentPage*currentPageSize) >= total || len(rows) == 0 {
+			break
+		}
+		page++
+	}
+	return items, nil
 }
 
 func normalizeBaseURL(raw string) string {
@@ -421,6 +552,7 @@ func parseJWTExp(token string) time.Time {
 	if len(parts) < 2 {
 		return time.Now().Add(24 * time.Hour)
 	}
+
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		raw, err = base64.StdEncoding.DecodeString(parts[1])
@@ -428,6 +560,7 @@ func parseJWTExp(token string) time.Time {
 			return time.Now().Add(24 * time.Hour)
 		}
 	}
+
 	var claims struct {
 		Exp int64 `json:"exp"`
 	}
@@ -436,3 +569,5 @@ func parseJWTExp(token string) time.Time {
 	}
 	return time.Unix(claims.Exp, 0)
 }
+
+var _ account.SourceSyncRecoverer = (*Service)(nil)

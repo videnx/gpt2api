@@ -1,7 +1,6 @@
 package accountsync
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,12 +21,21 @@ func NewClient() *Client {
 	}
 }
 
-func (c *Client) ListAccounts(ctx context.Context, baseURL, syncKey string, page, pageSize int, keyword string) ([]UpstreamAccountItem, int64, int, int, error) {
+func (c *Client) ListAccounts(
+	ctx context.Context,
+	baseURL string,
+	basePath string,
+	adminKey string,
+	page int,
+	pageSize int,
+	keyword string,
+) ([]UpstreamAccountItem, int64, int, int, error) {
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
 	if err != nil {
 		return nil, 0, 0, 0, err
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + "/api/sync/accounts"
+	normalizedBasePath := strings.Trim(strings.TrimSpace(basePath), "/")
+	base.Path = strings.TrimRight(base.Path, "/") + "/" + normalizedBasePath + "/admin/accounts"
 	query := base.Query()
 	if page > 0 {
 		query.Set("page", fmt.Sprintf("%d", page))
@@ -35,22 +43,32 @@ func (c *Client) ListAccounts(ctx context.Context, baseURL, syncKey string, page
 	if pageSize > 0 {
 		query.Set("page_size", fmt.Sprintf("%d", pageSize))
 	}
-	if trimmed := strings.TrimSpace(keyword); trimmed != "" {
-		query.Set("keyword", trimmed)
-	}
+	query.Set("platform", "")
+	query.Set("type", "")
+	query.Set("status", "")
+	query.Set("privacy_mode", "")
+	query.Set("group", "")
+	query.Set("search", strings.TrimSpace(keyword))
+	query.Set("sort_by", "status")
+	query.Set("sort_order", "desc")
+	query.Set("timezone", "Asia/Shanghai")
 	base.RawQuery = query.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
 	if err != nil {
 		return nil, 0, 0, 0, err
 	}
-	req.Header.Set("X-Account-Sync-Key", syncKey)
+	req.Header.Set("accept", "application/json, text/plain, */*")
+	req.Header.Set("accept-language", "zh")
+	req.Header.Set("referer", strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/admin/accounts")
+	req.Header.Set("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36")
+	req.Header.Set("x-api-key", adminKey)
 
 	var envelope struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			List     []UpstreamAccountItem `json:"list"`
+			Items    []UpstreamAccountItem `json:"items"`
 			Total    int64                 `json:"total"`
 			Page     int                   `json:"page"`
 			PageSize int                   `json:"page_size"`
@@ -62,39 +80,7 @@ func (c *Client) ListAccounts(ctx context.Context, baseURL, syncKey string, page
 	if envelope.Code != 0 {
 		return nil, 0, 0, 0, errors.New(envelope.Message)
 	}
-	return envelope.Data.List, envelope.Data.Total, envelope.Data.Page, envelope.Data.PageSize, nil
-}
-
-func (c *Client) PullAccounts(ctx context.Context, baseURL, syncKey string, accountIDs []uint64) ([]UpstreamPulledAccount, error) {
-	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
-	if err != nil {
-		return nil, err
-	}
-	base.Path = strings.TrimRight(base.Path, "/") + "/api/sync/accounts/pull"
-	body, _ := json.Marshal(map[string]any{
-		"account_ids": accountIDs,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base.String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Account-Sync-Key", syncKey)
-
-	var envelope struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			Items []UpstreamPulledAccount `json:"items"`
-		} `json:"data"`
-	}
-	if err := c.doJSON(req, &envelope); err != nil {
-		return nil, err
-	}
-	if envelope.Code != 0 {
-		return nil, errors.New(envelope.Message)
-	}
-	return envelope.Data.Items, nil
+	return envelope.Data.Items, envelope.Data.Total, envelope.Data.Page, envelope.Data.PageSize, nil
 }
 
 func (c *Client) doJSON(req *http.Request, target any) error {

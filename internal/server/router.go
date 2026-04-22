@@ -32,21 +32,20 @@ type Deps struct {
 	AuthH *auth.Handler
 	UserH *user.Handler
 
-	KeySvc     *apikey.Service
-	KeyH       *apikey.Handler
-	ProxyH     *proxy.Handler
-	AccountH   *account.Handler
+	KeySvc       *apikey.Service
+	KeyH         *apikey.Handler
+	ProxyH       *proxy.Handler
+	AccountH     *account.Handler
 	AccountSyncH *accountsync.AdminHandler
-	SyncAPIH     *accountsync.SyncAPIHandler
 
 	GatewayH *gateway.Handler
 	ImagesH  *gateway.ImagesHandler
 
-	BackupH      *backup.Handler
-	AuditH       *audit.Handler
-	AuditDAO     *audit.DAO
-	AdminUserH   *user.AdminHandler
-	AdminGroupH  *user.AdminGroupHandler
+	BackupH     *backup.Handler
+	AuditH      *audit.Handler
+	AuditDAO    *audit.DAO
+	AdminUserH  *user.AdminHandler
+	AdminGroupH *user.AdminGroupHandler
 
 	AdminModelH *model.AdminHandler
 	AdminKeyH   *apikey.AdminHandler
@@ -59,8 +58,7 @@ type Deps struct {
 	RechargeH      *recharge.Handler
 	AdminRechargeH *recharge.AdminHandler
 
-	SettingsH   *settings.Handler
-	SettingsSvc *settings.Service
+	SettingsH *settings.Handler
 }
 
 // New 构建 gin.Engine 并挂载所有路由。
@@ -160,14 +158,6 @@ func New(d *Deps) *gin.Engine {
 			pub.POST("/epay/notify", d.RechargeH.EPayNotify)
 			pub.GET("/epay/notify", d.RechargeH.EPayNotify)
 		}
-		if d.SyncAPIH != nil && d.SettingsSvc != nil {
-			syncGroup := api.Group("/sync", accountsync.SyncAPIAuth(d.SettingsSvc))
-			{
-				syncGroup.GET("/accounts", d.SyncAPIH.ListAccounts)
-				syncGroup.POST("/accounts/pull", d.SyncAPIH.PullAccounts)
-			}
-		}
-
 		// admin 全组强制 RequireAdmin;所有写操作再通过 audit.Middleware 自动落审计。
 		adminMW := []gin.HandlerFunc{
 			middleware.JWTAuth(d.JWT),

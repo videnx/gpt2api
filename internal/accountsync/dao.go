@@ -37,7 +37,13 @@ ORDER BY id DESC`); err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		row.HasSyncKey = strings.TrimSpace(row.SyncKeyEnc) != ""
+		row.HasAdminKey = strings.TrimSpace(row.AdminKeyEnc) != "" || strings.TrimSpace(row.SyncKeyEnc) != ""
+		if strings.TrimSpace(row.Protocol) == "" {
+			row.Protocol = SourceProtocolSub2APIAdmin
+		}
+		if strings.TrimSpace(row.BasePath) == "" {
+			row.BasePath = "/api/v1"
+		}
 	}
 	return rows, nil
 }
@@ -54,15 +60,21 @@ LIMIT 1`, id)
 	if err != nil {
 		return nil, err
 	}
-	row.HasSyncKey = strings.TrimSpace(row.SyncKeyEnc) != ""
+	row.HasAdminKey = strings.TrimSpace(row.AdminKeyEnc) != "" || strings.TrimSpace(row.SyncKeyEnc) != ""
+	if strings.TrimSpace(row.Protocol) == "" {
+		row.Protocol = SourceProtocolSub2APIAdmin
+	}
+	if strings.TrimSpace(row.BasePath) == "" {
+		row.BasePath = "/api/v1"
+	}
 	return &row, nil
 }
 
 func (d *DAO) CreateSource(ctx context.Context, source *SyncSource) (uint64, error) {
 	res, err := d.db.ExecContext(ctx, `
-INSERT INTO account_sync_sources (name, base_url, sync_key_enc, enabled, notes)
-VALUES (?, ?, ?, ?, ?)`,
-		source.Name, source.BaseURL, source.SyncKeyEnc, source.Enabled, source.Notes,
+INSERT INTO account_sync_sources (name, protocol, base_url, base_path, admin_key_enc, sync_key_enc, enabled, notes)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		source.Name, source.Protocol, source.BaseURL, source.BasePath, source.AdminKeyEnc, source.SyncKeyEnc, source.Enabled, source.Notes,
 	)
 	if err != nil {
 		return 0, err
@@ -71,21 +83,21 @@ VALUES (?, ?, ?, ?, ?)`,
 	return uint64(id), nil
 }
 
-func (d *DAO) UpdateSource(ctx context.Context, source *SyncSource, replaceSyncKey bool) error {
-	if replaceSyncKey {
+func (d *DAO) UpdateSource(ctx context.Context, source *SyncSource, replaceAdminKey bool) error {
+	if replaceAdminKey {
 		_, err := d.db.ExecContext(ctx, `
 UPDATE account_sync_sources
-SET name = ?, base_url = ?, sync_key_enc = ?, enabled = ?, notes = ?
+SET name = ?, protocol = ?, base_url = ?, base_path = ?, admin_key_enc = ?, enabled = ?, notes = ?
 WHERE id = ? AND deleted_at IS NULL`,
-			source.Name, source.BaseURL, source.SyncKeyEnc, source.Enabled, source.Notes, source.ID,
+			source.Name, source.Protocol, source.BaseURL, source.BasePath, source.AdminKeyEnc, source.Enabled, source.Notes, source.ID,
 		)
 		return err
 	}
 	_, err := d.db.ExecContext(ctx, `
 UPDATE account_sync_sources
-SET name = ?, base_url = ?, enabled = ?, notes = ?
+SET name = ?, protocol = ?, base_url = ?, base_path = ?, enabled = ?, notes = ?
 WHERE id = ? AND deleted_at IS NULL`,
-		source.Name, source.BaseURL, source.Enabled, source.Notes, source.ID,
+		source.Name, source.Protocol, source.BaseURL, source.BasePath, source.Enabled, source.Notes, source.ID,
 	)
 	return err
 }

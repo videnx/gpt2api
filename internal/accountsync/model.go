@@ -9,9 +9,18 @@ const (
 	PreviewStatusNew           = "new"
 	PreviewStatusLinked        = "linked"
 	PreviewStatusEmailConflict = "email_conflict"
+	PreviewStatusMissingToken  = "missing_access_token"
+	PreviewStatusMissingEmail  = "missing_email"
+	SourceProtocolSub2APIAdmin = "sub2api_admin"
 )
 
-func resolvePreviewStatus(hasLinked bool, hasConflict bool) string {
+func resolvePreviewStatus(hasLinked bool, hasConflict bool, hasAccessToken bool, hasEmail bool) string {
+	if !hasAccessToken {
+		return PreviewStatusMissingToken
+	}
+	if !hasEmail {
+		return PreviewStatusMissingEmail
+	}
 	if hasLinked {
 		return PreviewStatusLinked
 	}
@@ -22,24 +31,27 @@ func resolvePreviewStatus(hasLinked bool, hasConflict bool) string {
 }
 
 type SyncSource struct {
-	ID         uint64       `db:"id" json:"id"`
-	Name       string       `db:"name" json:"name"`
-	BaseURL    string       `db:"base_url" json:"base_url"`
-	SyncKeyEnc string       `db:"sync_key_enc" json:"-"`
-	Enabled    bool         `db:"enabled" json:"enabled"`
-	Notes      string       `db:"notes" json:"notes"`
-	CreatedAt  time.Time    `db:"created_at" json:"created_at"`
-	UpdatedAt  time.Time    `db:"updated_at" json:"updated_at"`
-	DeletedAt  sql.NullTime `db:"deleted_at" json:"-"`
-	HasSyncKey bool         `db:"-" json:"has_sync_key"`
+	ID          uint64       `db:"id" json:"id"`
+	Name        string       `db:"name" json:"name"`
+	Protocol    string       `db:"protocol" json:"protocol"`
+	BaseURL     string       `db:"base_url" json:"base_url"`
+	BasePath    string       `db:"base_path" json:"base_path"`
+	AdminKeyEnc string       `db:"admin_key_enc" json:"-"`
+	SyncKeyEnc  string       `db:"sync_key_enc" json:"-"`
+	Enabled     bool         `db:"enabled" json:"enabled"`
+	Notes       string       `db:"notes" json:"notes"`
+	CreatedAt   time.Time    `db:"created_at" json:"created_at"`
+	UpdatedAt   time.Time    `db:"updated_at" json:"updated_at"`
+	DeletedAt   sql.NullTime `db:"deleted_at" json:"-"`
+	HasAdminKey bool         `db:"-" json:"has_admin_key"`
 }
 
 type SourceUpsertInput struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"base_url"`
-	SyncKey string `json:"sync_key"`
-	Enabled *bool  `json:"enabled"`
-	Notes   string `json:"notes"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"base_url"`
+	AdminKey string `json:"admin_key"`
+	Enabled  *bool  `json:"enabled"`
+	Notes    string `json:"notes"`
 }
 
 type PreviewInput struct {
@@ -54,34 +66,57 @@ type ApplyInput struct {
 	AccountIDs   []uint64 `json:"account_ids"`
 }
 
-type UpstreamAccountItem struct {
-	ID               uint64 `json:"id"`
-	Email            string `json:"email"`
-	ClientID         string `json:"client_id"`
-	ChatGPTAccountID string `json:"chatgpt_account_id"`
-	AccountType      string `json:"account_type"`
-	PlanType         string `json:"plan_type"`
-	Status           string `json:"status"`
-	Notes            string `json:"notes"`
-	HasRT            bool   `json:"has_rt"`
-	HasST            bool   `json:"has_st"`
-	TokenExpiresAt   string `json:"token_expires_at,omitempty"`
-	UpdatedAt        string `json:"updated_at,omitempty"`
+type UpstreamAccountCredentials struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	Email        string `json:"email"`
+	ClientID     string `json:"client_id"`
+	PlanType     string `json:"plan_type"`
+	ExpiresAt    string `json:"expires_at"`
 }
 
-type UpstreamPulledAccount struct {
-	ID               uint64 `json:"id"`
-	Email            string `json:"email"`
-	ClientID         string `json:"client_id"`
-	ChatGPTAccountID string `json:"chatgpt_account_id"`
-	AccountType      string `json:"account_type"`
-	PlanType         string `json:"plan_type"`
-	Status           string `json:"status"`
-	Notes            string `json:"notes"`
-	TokenExpiresAt   string `json:"token_expires_at,omitempty"`
-	AuthToken        string `json:"auth_token"`
-	RefreshToken     string `json:"refresh_token"`
-	SessionToken     string `json:"session_token"`
+type UpstreamAccountProxy struct {
+	ID       uint64 `json:"id"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Status   string `json:"status"`
+}
+
+type UpstreamAccountGroup struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+}
+
+type UpstreamAccountItem struct {
+	ID                 uint64                     `json:"id"`
+	Name               string                     `json:"name"`
+	Notes              string                     `json:"notes"`
+	Platform           string                     `json:"platform"`
+	Type               string                     `json:"type"`
+	Status             string                     `json:"status"`
+	CreatedAt          string                     `json:"created_at,omitempty"`
+	UpdatedAt          string                     `json:"updated_at,omitempty"`
+	Schedulable        bool                       `json:"schedulable"`
+	GroupIDs           []uint64                   `json:"group_ids,omitempty"`
+	Groups             []UpstreamAccountGroup     `json:"groups,omitempty"`
+	Proxy              *UpstreamAccountProxy      `json:"proxy,omitempty"`
+	CurrentConcurrency int                        `json:"current_concurrency,omitempty"`
+	ErrorMessage       string                     `json:"error_message,omitempty"`
+	Credentials        UpstreamAccountCredentials `json:"credentials"`
+}
+
+func (item UpstreamAccountItem) Email() string {
+	return item.Credentials.Email
+}
+
+func (item UpstreamAccountItem) HasAccessToken() bool {
+	return item.Credentials.AccessToken != ""
+}
+
+func (item UpstreamAccountItem) HasRefreshToken() bool {
+	return item.Credentials.RefreshToken != ""
 }
 
 type PreviewItem struct {
@@ -93,11 +128,11 @@ type PreviewItem struct {
 }
 
 type PreviewPayload struct {
-	Source   *SyncSource     `json:"source"`
-	List     []PreviewItem   `json:"list"`
-	Total    int64           `json:"total"`
-	Page     int             `json:"page"`
-	PageSize int             `json:"page_size"`
+	Source   *SyncSource   `json:"source"`
+	List     []PreviewItem `json:"list"`
+	Total    int64         `json:"total"`
+	Page     int           `json:"page"`
+	PageSize int           `json:"page_size"`
 }
 
 type ApplyResultItem struct {

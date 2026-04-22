@@ -238,7 +238,6 @@ func main() {
 	accountSyncDAO := accountsync.NewDAO(sqldb)
 	accountSyncSvc := accountsync.NewService(accountSyncDAO, accSvc, cipher)
 	accountSyncH := accountsync.NewAdminHandler(accountSyncSvc)
-	syncAPIH := accountsync.NewSyncAPIHandler(accSvc)
 
 	// 账号→代理 解析器:让 refresh / probe 走账号自身绑定的代理,
 	// 避免从境内直连 chatgpt.com / auth.openai.com 时被中间设备 TLS 劫持。
@@ -267,12 +266,11 @@ func main() {
 		AuthH: auth.NewHandler(authSvc),
 		UserH: user.NewHandler(userDAO),
 
-		KeySvc:   keySvc,
-		KeyH:     apikey.NewHandler(keySvc),
-		ProxyH:   proxyH,
-		AccountH: accountH,
+		KeySvc:       keySvc,
+		KeyH:         apikey.NewHandler(keySvc),
+		ProxyH:       proxyH,
+		AccountH:     accountH,
 		AccountSyncH: accountSyncH,
-		SyncAPIH:     syncAPIH,
 
 		GatewayH: gwH,
 		ImagesH:  imagesH,
@@ -293,8 +291,7 @@ func main() {
 		RechargeH:      rechargeH,
 		AdminRechargeH: adminRechargeH,
 
-		SettingsH:   settingsH,
-		SettingsSvc: settingsSvc,
+		SettingsH: settingsH,
 	}
 
 	r := server.New(deps)

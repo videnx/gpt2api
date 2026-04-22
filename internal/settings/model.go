@@ -26,41 +26,41 @@ type KeyDef struct {
 // ---- key 常量 ----
 const (
 	// 通用
-	SiteName         = "site.name"
-	SiteDescription  = "site.description"
-	SiteLogoURL      = "site.logo_url"
-	SiteFooter       = "site.footer"
-	SiteContactEmail = "site.contact_email"
-	SiteDocsURL      = "site.docs_url"
-	SiteAPIBaseURL   = "site.api_base_url"
+	SiteName          = "site.name"
+	SiteDescription   = "site.description"
+	SiteLogoURL       = "site.logo_url"
+	SiteFooter        = "site.footer"
+	SiteContactEmail  = "site.contact_email"
+	SiteDocsURL       = "site.docs_url"
+	SiteAPIBaseURL    = "site.api_base_url"
 	UIDefaultPageSize = "ui.default_page_size"
 
 	// 安全与认证
-	AuthAllowRegister       = "auth.allow_register"
-	AuthRequireEmailVerify  = "auth.require_email_verify"
+	AuthAllowRegister        = "auth.allow_register"
+	AuthRequireEmailVerify   = "auth.require_email_verify"
 	AuthEmailDomainWhitelist = "auth.email_domain_whitelist"
-	AuthPasswordMinLength   = "auth.password_min_length"
-	AuthInviteCodeRequired  = "auth.invite_code_required"
-	Auth2FAEnabled          = "auth.2fa_enabled"
-	AuthJWTAccessTTLSec     = "auth.jwt_access_ttl_sec"
-	AuthJWTRefreshTTLSec    = "auth.jwt_refresh_ttl_sec"
+	AuthPasswordMinLength    = "auth.password_min_length"
+	AuthInviteCodeRequired   = "auth.invite_code_required"
+	Auth2FAEnabled           = "auth.2fa_enabled"
+	AuthJWTAccessTTLSec      = "auth.jwt_access_ttl_sec"
+	AuthJWTRefreshTTLSec     = "auth.jwt_refresh_ttl_sec"
 
 	// 用户默认值(旧 auth.* 保留兼容)
-	AuthDefaultGroupID       = "auth.default_group_id"
-	AuthSignupBonusCredits   = "auth.signup_bonus_credits"
-	LimitDefaultRPM          = "limit.default_rpm"
-	LimitDefaultTPM          = "limit.default_tpm"
-	KeyDefaultDailyQuota     = "key.default_daily_quota_credits"
-	KeyMaxPerUser            = "key.max_per_user"
+	AuthDefaultGroupID     = "auth.default_group_id"
+	AuthSignupBonusCredits = "auth.signup_bonus_credits"
+	LimitDefaultRPM        = "limit.default_rpm"
+	LimitDefaultTPM        = "limit.default_tpm"
+	KeyDefaultDailyQuota   = "key.default_daily_quota_credits"
+	KeyMaxPerUser          = "key.max_per_user"
 
 	// 网关与调度
-	GatewayUpstreamTimeoutSec = "gateway.upstream_timeout_sec"
-	GatewaySSEReadTimeoutSec  = "gateway.sse_read_timeout_sec"
-	GatewayCooldown429Sec     = "gateway.cooldown_429_sec"
-	GatewayWarnedPauseHours   = "gateway.warned_pause_hours"
-	GatewayDailyUsageRatio    = "gateway.daily_usage_ratio"
-	GatewayRetryOnFailure     = "gateway.retry_on_failure"
-	GatewayRetryMax           = "gateway.retry_max"
+	GatewayUpstreamTimeoutSec   = "gateway.upstream_timeout_sec"
+	GatewaySSEReadTimeoutSec    = "gateway.sse_read_timeout_sec"
+	GatewayCooldown429Sec       = "gateway.cooldown_429_sec"
+	GatewayWarnedPauseHours     = "gateway.warned_pause_hours"
+	GatewayDailyUsageRatio      = "gateway.daily_usage_ratio"
+	GatewayRetryOnFailure       = "gateway.retry_on_failure"
+	GatewayRetryMax             = "gateway.retry_max"
 	GatewayDispatchQueueWaitSec = "gateway.dispatch_queue_wait_sec"
 
 	// 代理管理(健康探测)
@@ -78,17 +78,15 @@ const (
 	AccountQuotaProbeEnabled     = "account.quota_probe_enabled"
 	AccountQuotaProbeIntervalSec = "account.quota_probe_interval_sec"
 	AccountDefaultClientID       = "account.default_client_id"
-	AccountSyncAPIEnabled        = "account.sync_api_enabled"
-	AccountSyncAPIKey            = "account.sync_api_key"
 
 	// 计费与充值
-	BillingCreditPerCNY         = "billing.credit_per_cny"
-	BillingNotifyAdminOnAdjust  = "billing.notify_admin_on_adjust"
-	RechargeEnabled             = "recharge.enabled"
-	RechargeMinCNY              = "recharge.min_cny"
-	RechargeMaxCNY              = "recharge.max_cny"
-	RechargeDailyLimitCNY       = "recharge.daily_limit_cny"
-	RechargeOrderExpireMinutes  = "recharge.order_expire_minutes"
+	BillingCreditPerCNY        = "billing.credit_per_cny"
+	BillingNotifyAdminOnAdjust = "billing.notify_admin_on_adjust"
+	RechargeEnabled            = "recharge.enabled"
+	RechargeMinCNY             = "recharge.min_cny"
+	RechargeMaxCNY             = "recharge.max_cny"
+	RechargeDailyLimitCNY      = "recharge.daily_limit_cny"
+	RechargeOrderExpireMinutes = "recharge.order_expire_minutes"
 
 	// 邮件
 	MailEnabledDisplay = "mail.enabled_display"
@@ -149,8 +147,6 @@ var Defs = []KeyDef{
 	{Key: AccountQuotaProbeEnabled, Type: "bool", Category: "gateway", Default: "true", Label: "账号额度自动探测", Desc: "后台定期查询账号的图片剩余额度"},
 	{Key: AccountQuotaProbeIntervalSec, Type: "int", Category: "gateway", Default: "900", Label: "额度探测最小间隔(秒)", Desc: "同一账号两次探测之间的最小间隔,避免过度请求"},
 	{Key: AccountDefaultClientID, Type: "string", Category: "gateway", Default: "app_EMoamEEZ73f0CkXaXp7hrann", Label: "导入账号默认 client_id", Desc: "JSON 未指定时使用的 OAuth client_id"},
-	{Key: AccountSyncAPIEnabled, Type: "bool", Category: "gateway", Default: "false", Label: "账号同步 API", Desc: "开启后允许来源站点通过共享密钥访问 /api/sync/accounts"},
-	{Key: AccountSyncAPIKey, Type: "string", Category: "gateway", Default: "", Label: "账号同步 API 密钥", Desc: "供下游来源同步调用的共享密钥"},
 
 	// ---------- 计费与充值 ----------
 	{Key: BillingCreditPerCNY, Type: "int", Category: "billing", Default: "10000", Label: "1 元 = N 积分·厘", Desc: "展示用换算;默认 10000"},

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as accountSyncApi from '@/api/account-sync'
@@ -17,7 +17,7 @@ const editingSourceId = ref<number | null>(null)
 const sourceForm = reactive({
   name: '',
   base_url: '',
-  sync_key: '',
+  admin_key: '',
   enabled: true,
   notes: '',
 })
@@ -70,6 +70,41 @@ function sourceLabel(row: Account) {
   return `${row.source_name || '同步来源'} / #${remoteID ?? '-'}`
 }
 
+function previewEmail(row: AccountSyncPreviewItem) {
+  return row.remote.credentials?.email || '-'
+}
+
+function previewPlanType(row: AccountSyncPreviewItem) {
+  return row.remote.credentials?.plan_type || '-'
+}
+
+function previewHasAccessToken(row: AccountSyncPreviewItem) {
+  return Boolean(row.remote.credentials?.access_token)
+}
+
+function previewHasRT(row: AccountSyncPreviewItem) {
+  return Boolean(row.remote.credentials?.refresh_token)
+}
+
+function previewExpiresAt(row: AccountSyncPreviewItem) {
+  return row.remote.credentials?.expires_at || '-'
+}
+
+function previewStatusType(status: AccountSyncPreviewItem['status']) {
+  if (status === 'new') return 'success'
+  if (status === 'linked') return 'warning'
+  if (status === 'email_conflict') return 'danger'
+  return 'info'
+}
+
+function previewStatusLabel(status: AccountSyncPreviewItem['status']) {
+  if (status === 'new') return '新账号'
+  if (status === 'linked') return '已关联'
+  if (status === 'email_conflict') return '邮箱冲突'
+  if (status === 'missing_access_token') return '缺少 AT'
+  return '缺少邮箱'
+}
+
 async function loadSources() {
   sourcesLoading.value = true
   try {
@@ -89,7 +124,7 @@ function openCreateSource() {
   editingSourceId.value = null
   sourceForm.name = ''
   sourceForm.base_url = ''
-  sourceForm.sync_key = ''
+  sourceForm.admin_key = ''
   sourceForm.enabled = true
   sourceForm.notes = ''
   sourceDialogVisible.value = true
@@ -99,7 +134,7 @@ function openEditSource(row: AccountSyncSource) {
   editingSourceId.value = row.id
   sourceForm.name = row.name
   sourceForm.base_url = row.base_url
-  sourceForm.sync_key = ''
+  sourceForm.admin_key = ''
   sourceForm.enabled = row.enabled
   sourceForm.notes = row.notes || ''
   sourceDialogVisible.value = true
@@ -110,16 +145,17 @@ async function submitSource() {
     ElMessage.warning('请先填写来源名称和来源地址')
     return
   }
-  if (!editingSourceId.value && !sourceForm.sync_key.trim()) {
-    ElMessage.warning('新建来源时必须填写 Sync Key')
+  if (!editingSourceId.value && !sourceForm.admin_key.trim()) {
+    ElMessage.warning('新建来源时必须填写 Admin Key')
     return
   }
+
   sourceSubmitting.value = true
   try {
     const body = {
       name: sourceForm.name.trim(),
       base_url: sourceForm.base_url.trim(),
-      sync_key: sourceForm.sync_key.trim() || undefined,
+      admin_key: sourceForm.admin_key.trim() || undefined,
       enabled: sourceForm.enabled,
       notes: sourceForm.notes.trim(),
     }
@@ -178,6 +214,10 @@ async function loadPreview() {
   } finally {
     previewLoading.value = false
   }
+}
+
+function onPreviewSelectionChange(rows: AccountSyncPreviewItem[]) {
+  selectedPreviewIds.value = rows.map((item) => item.remote.id)
 }
 
 async function importSelectedPreview() {
@@ -243,14 +283,6 @@ async function onToggleAutoSync(row: Account, value: boolean | string | number) 
   }
 }
 
-const selectablePreviewRows = computed(() =>
-  previewRows.value.filter((row) => row.status === 'new' || row.status === 'linked'),
-)
-
-function onPreviewSelectionChange(rows: AccountSyncPreviewItem[]) {
-  selectedPreviewIds.value = rows.map((item) => item.remote.id)
-}
-
 onMounted(async () => {
   await loadSources()
   await loadSyncedAccounts()
@@ -264,7 +296,7 @@ onMounted(async () => {
         <div>
           <h2 class="page-title">来源同步</h2>
           <div class="page-sub">
-            独立页面承载来源配置、远端预览导入、同步账号维护。现有账号页只保留入口与来源展示。
+            使用 sub2api/admin 协议通过 x-api-key 拉取来源站点账户，并在当前系统完成预览、导入、重同步和自动同步。
           </div>
         </div>
         <div class="actions">
@@ -278,11 +310,11 @@ onMounted(async () => {
       <el-tabs v-model="activeTab" class="sync-tabs">
         <el-tab-pane label="来源配置" name="sources">
           <el-table v-loading="sourcesLoading" :data="sources" stripe row-key="id">
-            <el-table-column label="来源" min-width="220">
+            <el-table-column label="来源" min-width="260">
               <template #default="{ row }">
                 <div>
                   <b>{{ row.name }}</b>
-                  <div class="muted">{{ row.base_url }}</div>
+                  <div class="muted">{{ row.protocol }} · {{ row.base_url }}{{ row.base_path }}</div>
                 </div>
               </template>
             </el-table-column>
@@ -291,9 +323,9 @@ onMounted(async () => {
                 <el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '关闭' }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="Sync Key" width="120">
+            <el-table-column label="Admin Key" width="120">
               <template #default="{ row }">
-                <el-tag :type="row.has_sync_key ? 'success' : 'warning'">{{ row.has_sync_key ? '已配置' : '未配置' }}</el-tag>
+                <el-tag :type="row.has_admin_key ? 'success' : 'warning'">{{ row.has_admin_key ? '已配置' : '未配置' }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="备注" min-width="180" show-overflow-tooltip>
@@ -336,21 +368,17 @@ onMounted(async () => {
               width="48"
               :selectable="(row: AccountSyncPreviewItem) => row.status === 'new' || row.status === 'linked'"
             />
-            <el-table-column label="上游账号" min-width="240">
+            <el-table-column label="上游账号" min-width="260">
               <template #default="{ row }">
                 <div>
-                  <b>{{ row.remote.email }}</b>
-                  <div class="muted">#{{ row.remote.id }} · {{ row.remote.plan_type || '-' }} / {{ row.remote.account_type || '-' }}</div>
+                  <b>{{ previewEmail(row) }}</b>
+                  <div class="muted">#{{ row.remote.id }} · {{ previewPlanType(row) }} / {{ row.remote.type || '-' }}</div>
                 </div>
               </template>
             </el-table-column>
             <el-table-column label="状态" width="140">
               <template #default="{ row }">
-                <el-tag
-                  :type="row.status === 'email_conflict' ? 'danger' : row.status === 'linked' ? 'warning' : 'success'"
-                >
-                  {{ row.status }}
-                </el-tag>
+                <el-tag :type="previewStatusType(row.status)">{{ previewStatusLabel(row.status) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="本地映射" min-width="180">
@@ -361,11 +389,19 @@ onMounted(async () => {
             </el-table-column>
             <el-table-column label="凭证" width="120">
               <template #default="{ row }">
-                <span>{{ row.remote.has_rt ? 'RT' : '-' }} / {{ row.remote.has_st ? 'ST' : '-' }}</span>
+                <span>{{ previewHasAccessToken(row) ? 'AT' : '-' }} / {{ previewHasRT(row) ? 'RT' : '-' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="AT 过期" min-width="160">
-              <template #default="{ row }">{{ row.remote.token_expires_at || '-' }}</template>
+            <el-table-column label="AT 过期" min-width="180">
+              <template #default="{ row }">{{ previewExpiresAt(row) }}</template>
+            </el-table-column>
+            <el-table-column label="导入提示" min-width="220">
+              <template #default="{ row }">
+                <span v-if="row.status === 'missing_access_token'" class="muted">上游未返回 access_token，不能导入</span>
+                <span v-else-if="row.status === 'missing_email'" class="muted">上游未返回 credentials.email，不能导入</span>
+                <span v-else-if="row.status === 'email_conflict'" class="muted">本地已有同邮箱账号，已跳过</span>
+                <span v-else>-</span>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>
@@ -436,10 +472,10 @@ onMounted(async () => {
           <el-input v-model="sourceForm.name" placeholder="例如：华东主站" />
         </el-form-item>
         <el-form-item label="来源地址">
-          <el-input v-model="sourceForm.base_url" placeholder="https://example.com" />
+          <el-input v-model="sourceForm.base_url" placeholder="https://token.brioi.com" />
         </el-form-item>
-        <el-form-item :label="editingSourceId ? 'Sync Key(留空不改)' : 'Sync Key'">
-          <el-input v-model="sourceForm.sync_key" type="password" show-password placeholder="输入来源站点的同步 Key" />
+        <el-form-item :label="editingSourceId ? 'Admin Key(留空不改)' : 'Admin Key'">
+          <el-input v-model="sourceForm.admin_key" type="password" show-password placeholder="输入来源站点的 Admin Key" />
         </el-form-item>
         <el-form-item label="启用状态">
           <el-switch v-model="sourceForm.enabled" />
