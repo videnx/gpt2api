@@ -136,7 +136,7 @@ var Defs = []KeyDef{
 	{Key: ProxyProbeEnabled, Type: "bool", Category: "gateway", Default: "true", Label: "代理探测开关", Desc: "开启后后台定时对启用的代理做连通性探测,更新健康分"},
 	{Key: ProxyProbeIntervalSec, Type: "int", Category: "gateway", Default: "300", Label: "代理探测间隔(秒)", Desc: "两轮探测之间的间隔,建议 ≥ 60"},
 	{Key: ProxyProbeTimeoutSec, Type: "int", Category: "gateway", Default: "10", Label: "代理探测超时(秒)", Desc: "单条代理一次探测的超时时间"},
-	{Key: ProxyProbeTargetURL, Type: "url", Category: "gateway", Default: "https://www.gstatic.com/generate_204", Label: "代理探测目标 URL", Desc: "返回 2xx/3xx 视为成功,留空使用默认"},
+	{Key: ProxyProbeTargetURL, Type: "url", Category: "gateway", Default: "https://chatgpt.com/backend-api/conversation/init", Label: "代理探测目标 URL", Desc: "留空默认探测 ChatGPT conversation/init 链路；对该目标返回 2xx/4xx 视为链路可达"},
 	{Key: ProxyProbeConcurrency, Type: "int", Category: "gateway", Default: "8", Label: "代理探测并发", Desc: "同时探测的代理数(1~64)"},
 
 	// ---------- 账号池(AT 刷新 / 额度探测) ----------

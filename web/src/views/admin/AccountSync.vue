@@ -78,6 +78,10 @@ function previewPlanType(row: AccountSyncPreviewItem) {
   return row.remote.credentials?.plan_type || '-'
 }
 
+function previewDisplayName(row: AccountSyncPreviewItem) {
+  return row.remote.name || '-'
+}
+
 function previewHasAccessToken(row: AccountSyncPreviewItem) {
   return Boolean(row.remote.credentials?.access_token)
 }
@@ -425,7 +429,9 @@ onMounted(async () => {
               <template #default="{ row }">
                 <div>
                   <b>{{ previewEmail(row) }}</b>
-                  <div class="muted">#{{ row.remote.id }} · {{ previewPlanType(row) }} / {{ row.remote.type || '-' }}</div>
+                  <div class="muted">
+                    #{{ row.remote.id }} · {{ previewDisplayName(row) }} · {{ previewPlanType(row) }} / {{ row.remote.type || '-' }}
+                  </div>
                 </div>
               </template>
             </el-table-column>

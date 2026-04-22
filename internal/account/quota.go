@@ -1,18 +1,14 @@
 package account
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/432539/gpt2api/internal/upstream/chatgpt"
 	"go.uber.org/zap"
 )
 
@@ -45,9 +41,8 @@ type QuotaProber struct {
 	svc      *Service
 	settings QuotaSettings
 	log      *zap.Logger
-	client   *http.Client
 
-	proxyResolver AccountProxyResolver
+	proxyResolver       AccountProxyResolver
 	sourceSyncRecoverer SourceSyncRecoverer
 
 	kick chan struct{}
@@ -58,40 +53,21 @@ func NewQuotaProber(svc *Service, settings QuotaSettings, logger *zap.Logger) *Q
 		svc:      svc,
 		settings: settings,
 		log:      logger,
-		client: &http.Client{
-			Timeout: 20 * time.Second,
-		},
-		kick: make(chan struct{}, 1),
+		kick:     make(chan struct{}, 1),
 	}
 }
 
 // SetProxyResolver 注入账号代理解析器;未注入则直连。
-func (q *QuotaProber) SetProxyResolver(pr AccountProxyResolver) { q.proxyResolver = pr }
+func (q *QuotaProber) SetProxyResolver(pr AccountProxyResolver)     { q.proxyResolver = pr }
 func (q *QuotaProber) SetSourceSyncRecoverer(r SourceSyncRecoverer) { q.sourceSyncRecoverer = r }
 
-// clientFor 参见 Refresher.clientFor 的语义。
-func (q *QuotaProber) clientFor(ctx context.Context, accountID uint64) *http.Client {
+// proxyURLFor 参见 Refresher.clientFor 的语义。
+func (q *QuotaProber) proxyURLFor(ctx context.Context, accountID uint64) string {
 	if q.proxyResolver == nil {
-		return q.client
+		return ""
 	}
 	pu := q.proxyResolver.ProxyURLForAccount(ctx, accountID)
-	if pu == "" {
-		return q.client
-	}
-	u, err := url.Parse(pu)
-	if err != nil {
-		q.log.Warn("invalid proxy url for quota probe, fallback direct",
-			zap.Uint64("account_id", accountID), zap.Error(err))
-		return q.client
-	}
-	tr := &http.Transport{
-		Proxy:               http.ProxyURL(u),
-		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        16,
-		IdleConnTimeout:     30 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second,
-	}
-	return &http.Client{Transport: tr, Timeout: q.client.Timeout}
+	return strings.TrimSpace(pu)
 }
 
 func (q *QuotaProber) Kick() {
@@ -237,52 +213,29 @@ type probeOutcome struct {
 //   - default_model_slug  → 账号默认模型
 //   - blocked_features    → 被风控限制的功能;非空需要关注
 func (q *QuotaProber) doProbe(ctx context.Context, accountID uint64, accessToken string) (out probeOutcome, err error) {
+	return q.doProbeWithProxyURL(ctx, accountID, accessToken, q.proxyURLFor(ctx, accountID))
+}
+
+func (q *QuotaProber) doProbeWithProxyURL(ctx context.Context, accountID uint64, accessToken, proxyURL string) (out probeOutcome, err error) {
 	out.remaining = -1
 	out.total = -1
 
-	// timezone_offset_min: 跟 UI 一致发 -480(北京时间),非关键
-	reqBody := []byte(`{"gizmo_id":null,"requested_default_model":null,"conversation_id":null,"timezone_offset_min":-480,"system_hints":["picture_v2"]}`)
+	a, getErr := q.svc.dao.GetByID(ctx, accountID)
+	if getErr != nil {
+		return out, getErr
+	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST",
-		"https://chatgpt.com/backend-api/conversation/init", bytes.NewReader(reqBody))
+	payload, err := q.initConversation(ctx, a, accessToken, proxyURL)
+	if err != nil && proxyURL != "" && shouldRetryProbeDirect(err) {
+		q.log.Warn("quota probe via proxy failed, retry direct",
+			zap.Uint64("account_id", accountID),
+			zap.Error(err),
+		)
+		payload, err = q.initConversation(ctx, a, accessToken, "")
+	}
 	if err != nil {
-		return
+		return out, err
 	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "*/*")
-	req.Header.Set("Referer", "https://chatgpt.com/")
-	req.Header.Set("Origin", "https://chatgpt.com")
-	req.Header.Set("User-Agent",
-		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-
-	resp, e := q.clientFor(ctx, accountID).Do(req)
-	if e != nil {
-		err = e
-		return
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
-		err = fmt.Errorf("conversation/init http=%d body=%s", resp.StatusCode, truncate(string(data), 200))
-		return
-	}
-
-	var payload struct {
-		Type             string   `json:"type"`
-		BlockedFeatures  []string `json:"blocked_features"`
-		DefaultModelSlug string   `json:"default_model_slug"`
-		LimitsProgress   []struct {
-			FeatureName string `json:"feature_name"`
-			Remaining   *int   `json:"remaining"`
-			ResetAfter  string `json:"reset_after"`
-		} `json:"limits_progress"`
-	}
-	if err = json.Unmarshal(data, &payload); err != nil {
-		return
-	}
-	out.defaultModel = payload.DefaultModelSlug
-	out.blockedFeatures = payload.BlockedFeatures
 
 	for _, item := range payload.LimitsProgress {
 		if !isImageFeature(item.FeatureName) {
@@ -301,7 +254,31 @@ func (q *QuotaProber) doProbe(ctx context.Context, accountID uint64, accessToken
 			}
 		}
 	}
+	out.defaultModel = payload.DefaultModelSlug
+	out.blockedFeatures = payload.BlockedFeatures
 	return
+}
+
+func (q *QuotaProber) initConversation(ctx context.Context, a *Account, accessToken, proxyURL string) (*chatgpt.InitConversationResp, error) {
+	cli, err := chatgpt.New(chatgpt.Options{
+		BaseURL:   chatgpt.BaseURL,
+		AuthToken: accessToken,
+		DeviceID:  a.OAIDeviceID,
+		SessionID: a.OAISessionID,
+		ProxyURL:  proxyURL,
+		Timeout:   20 * time.Second,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := cli.Bootstrap(ctx); err != nil {
+		return nil, fmt.Errorf("bootstrap GET /: %w", err)
+	}
+	payload, err := cli.InitConversationDetailed(ctx, "picture_v2")
+	if err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func isImageFeature(name string) bool {
@@ -336,4 +313,15 @@ func friendlyProbeErr(err error) string {
 		}
 		return "探测失败:" + s
 	}
+}
+
+func shouldRetryProbeDirect(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(low, "unexpected eof") ||
+		strings.Contains(low, "connection reset by peer") ||
+		strings.Contains(low, "read connect response") ||
+		strings.Contains(low, "proxyconnect")
 }

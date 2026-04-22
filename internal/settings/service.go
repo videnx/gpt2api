@@ -281,7 +281,7 @@ func (s *Service) ProbeTimeoutSec() int {
 	return n
 }
 func (s *Service) ProbeTargetURL() string {
-	return firstNonEmpty(s.GetString(ProxyProbeTargetURL), "https://www.gstatic.com/generate_204")
+	return firstNonEmpty(s.GetString(ProxyProbeTargetURL), "https://chatgpt.com/backend-api/conversation/init")
 }
 func (s *Service) ProbeConcurrency() int {
 	n := int(s.GetInt(ProxyProbeConcurrency))

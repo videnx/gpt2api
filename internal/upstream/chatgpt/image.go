@@ -2,17 +2,17 @@
 //
 // 完整链路(和文字聊天共用 f/conversation,只通过 system_hints=["picture_v2"] 区分):
 //
-//	0. (可选) GET /                              → 拿 oai-did cookie
-//	1. POST /backend-api/f/conversation/prepare      → conduit_token(灰度分桶关键)
-//	2. POST /backend-api/sentinel/chat-requirements → chat_token + 可选 POW 挑战
-//	3. POST /backend-api/f/conversation (SSE)         → 边解析边收 file-service://
-//	4. 灰度命中判据:SSE 没直出 file-service 时轮询
-//	   GET /backend-api/conversation/{id}
-//	   - IMG2 tool 消息 ≥ 2 条 → 灰度命中,取最新那条
-//	   - 只 1 条 → preview_only(非灰度,换账号重试)
-//	5. GET /backend-api/files/{fid}/download                   → 签名 URL(file-service)
-//	   GET /backend-api/conversation/{cid}/attachment/{sid}/download → 签名 URL(sediment)
-//	6. GET 签名 URL → 图片字节
+//  0. (可选) GET /                              → 拿 oai-did cookie
+//  1. POST /backend-api/f/conversation/prepare      → conduit_token(灰度分桶关键)
+//  2. POST /backend-api/sentinel/chat-requirements → chat_token + 可选 POW 挑战
+//  3. POST /backend-api/f/conversation (SSE)         → 边解析边收 file-service://
+//  4. 灰度命中判据:SSE 没直出 file-service 时轮询
+//     GET /backend-api/conversation/{id}
+//     - IMG2 tool 消息 ≥ 2 条 → 灰度命中,取最新那条
+//     - 只 1 条 → preview_only(非灰度,换账号重试)
+//  5. GET /backend-api/files/{fid}/download                   → 签名 URL(file-service)
+//     GET /backend-api/conversation/{cid}/attachment/{sid}/download → 签名 URL(sediment)
+//  6. GET 签名 URL → 图片字节
 //
 // 注意:不要调用 /backend-api/conversation/init——这是老客户端路径,在免费账号上会
 // 直接 404 让整条链路失败,上游把 picture_v2 路由完全交给 f/conversation 的 payload。
@@ -48,10 +48,26 @@ type ImageConvOpts struct {
 	References     []*UploadedFile // 图生图/编辑:已上传的参考图,会插到 prompt 前面
 }
 
+type InitConversationResp struct {
+	Type             string   `json:"type"`
+	BlockedFeatures  []string `json:"blocked_features"`
+	DefaultModelSlug string   `json:"default_model_slug"`
+	LimitsProgress   []struct {
+		FeatureName string `json:"feature_name"`
+		Remaining   *int   `json:"remaining"`
+		ResetAfter  string `json:"reset_after"`
+	} `json:"limits_progress"`
+}
+
 // InitConversation 对应 /backend-api/conversation/init。
 // 新会话必须调用,否则后续 /f/conversation 会 404。
 // systemHints 为空串数组表示文字聊天;图像场景传 []string{"picture_v2"}。
 func (c *Client) InitConversation(ctx context.Context, systemHints ...string) error {
+	_, err := c.InitConversationDetailed(ctx, systemHints...)
+	return err
+}
+
+func (c *Client) InitConversationDetailed(ctx context.Context, systemHints ...string) (*InitConversationResp, error) {
 	if systemHints == nil {
 		systemHints = []string{}
 	}
@@ -67,7 +83,7 @@ func (c *Client) InitConversation(ctx context.Context, systemHints ...string) er
 		c.opts.BaseURL+"/backend-api/conversation/init",
 		strings.NewReader(string(body)))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.commonHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
@@ -75,15 +91,20 @@ func (c *Client) InitConversation(ctx context.Context, systemHints ...string) er
 
 	res, err := c.hc.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer res.Body.Close()
+	buf, _ := io.ReadAll(res.Body)
 	if res.StatusCode >= 400 {
-		buf, _ := io.ReadAll(res.Body)
-		return &UpstreamError{Status: res.StatusCode, Message: "conversation/init failed", Body: string(buf)}
+		return nil, &UpstreamError{Status: res.StatusCode, Message: "conversation/init failed", Body: string(buf)}
 	}
-	_, _ = io.Copy(io.Discard, res.Body)
-	return nil
+	var out InitConversationResp
+	if len(buf) > 0 {
+		if err := json.Unmarshal(buf, &out); err != nil {
+			return nil, err
+		}
+	}
+	return &out, nil
 }
 
 // PrepareFConversation 对应 /backend-api/f/conversation/prepare,返回 conduit_token。
@@ -374,14 +395,14 @@ func ParseImageSSE(stream <-chan SSEEvent) ImageSSEResult {
 
 // ImageToolMsg 是 conversation.mapping 里一条 IMG2 tool 消息的关键字段。
 type ImageToolMsg struct {
-	MessageID    string
-	CreateTime   float64
-	ModelSlug    string
-	Recipient    string
-	AuthorName   string
+	MessageID     string
+	CreateTime    float64
+	ModelSlug     string
+	Recipient     string
+	AuthorName    string
 	ImageGenTitle string
-	FileIDs      []string // file-service
-	SedimentIDs  []string // sediment
+	FileIDs       []string // file-service
+	SedimentIDs   []string // sediment
 }
 
 // GetConversationMapping 读取会话全量 mapping(轮询用)。
@@ -529,9 +550,9 @@ func (c *Client) PollConversationForImages(ctx context.Context, convID string, o
 
 	deadline := time.Now().Add(opt.MaxWait)
 	var (
-		stableCount   int
-		lastSedSig    string
-		firstToolTs   time.Time
+		stableCount    int
+		lastSedSig     string
+		firstToolTs    time.Time
 		consecutive429 int
 	)
 

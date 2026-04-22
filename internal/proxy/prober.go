@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -210,7 +211,7 @@ func (p *Prober) probe(ctx context.Context, pr *Proxy) ProbeResult {
 
 	target := strings.TrimSpace(p.settings.ProbeTargetURL())
 	if target == "" {
-		target = "https://www.gstatic.com/generate_204"
+		target = "https://chatgpt.com/backend-api/conversation/init"
 	}
 
 	transport := &http.Transport{
@@ -229,12 +230,11 @@ func (p *Prober) probe(ctx context.Context, pr *Proxy) ProbeResult {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+	req, err := buildProbeRequest(reqCtx, target)
 	if err != nil {
 		out.Error = "构造探测请求失败:" + err.Error()
 		return out
 	}
-	req.Header.Set("User-Agent", "gpt2api-proxy-prober/1.0")
 
 	start := time.Now()
 	resp, err := client.Do(req)
@@ -248,12 +248,46 @@ func (p *Prober) probe(ctx context.Context, pr *Proxy) ProbeResult {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+	if isProbeSuccessStatus(target, resp.StatusCode) {
 		out.OK = true
 		return out
 	}
 	out.Error = fmt.Sprintf("目标站返回异常状态码 %d", resp.StatusCode)
 	return out
+}
+
+func buildProbeRequest(ctx context.Context, target string) (*http.Request, error) {
+	if isChatGPTConversationInitTarget(target) {
+		body := []byte(`{"gizmo_id":null,"requested_default_model":null,"conversation_id":null,"timezone_offset_min":-480,"system_hints":["picture_v2"]}`)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Referer", "https://chatgpt.com/")
+		req.Header.Set("Origin", "https://chatgpt.com")
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		return req, nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "gpt2api-proxy-prober/1.0")
+	return req, nil
+}
+
+func isProbeSuccessStatus(target string, status int) bool {
+	if isChatGPTConversationInitTarget(target) {
+		return status >= 200 && status < 500 && status != http.StatusProxyAuthRequired
+	}
+	return status >= 200 && status < 400
+}
+
+func isChatGPTConversationInitTarget(target string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(target)), "/backend-api/conversation/init")
 }
 
 func (p *Prober) applyResult(ctx context.Context, pr *Proxy, r ProbeResult) {
