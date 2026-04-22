@@ -50,6 +50,7 @@ func NewUTLSTransport(proxyURL string, idleTimeout time.Duration) (http.RoundTri
 		switch strings.ToLower(u.Scheme) {
 		case "http", "https":
 			rt.proxyURL = u
+			rt.directFallback = newDirectUTLSTransport(idleTimeout)
 		case "socks5", "socks5h":
 			return nil, fmt.Errorf("socks5 proxy is not supported by utls transport yet")
 		default:
@@ -74,6 +75,29 @@ func NewUTLSTransport(proxyURL string, idleTimeout time.Duration) (http.RoundTri
 	return rt, nil
 }
 
+func newDirectUTLSTransport(idleTimeout time.Duration) *utlsRoundTripper {
+	rt := &utlsRoundTripper{
+		dialer:      &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second},
+		idleTimeout: idleTimeout,
+	}
+	rt.h1 = &http.Transport{
+		DialTLSContext:        rt.dialTLS,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       idleTimeout,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ForceAttemptHTTP2:     false,
+	}
+	rt.h2 = &http2.Transport{
+		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+			return rt.dialTLS(ctx, network, addr)
+		},
+		ReadIdleTimeout: idleTimeout,
+		AllowHTTP:       false,
+	}
+	return rt
+}
+
 // forceH1 如果为 true,ALPN 只请求 http/1.1 且 RoundTrip 完全跳过 h2。
 //
 // 为什么要这个开关:
@@ -95,12 +119,26 @@ type utlsRoundTripper struct {
 	mu sync.Mutex
 	h1 *http.Transport
 	h2 *http2.Transport
+
+	directFallback *utlsRoundTripper
 }
 
 // RoundTrip 先尝试 h2(chatgpt.com 默认),仅在明确是协议级错误时回退到 h1。
 //
 // 当 forceH1 = true 时,完全跳过 h2(避免 JA4H 识别),直接走 h1 transport。
 func (rt *utlsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.roundTripPrimary(req)
+	if err == nil || rt.directFallback == nil || !shouldRetryDirect(err) {
+		return resp, err
+	}
+	retryReq, retryErr := cloneRequestForRetry(req)
+	if retryErr != nil {
+		return nil, err
+	}
+	return rt.directFallback.roundTripPrimary(retryReq)
+}
+
+func (rt *utlsRoundTripper) roundTripPrimary(req *http.Request) (*http.Response, error) {
 	if forceH1 {
 		return rt.h1.RoundTrip(req)
 	}
@@ -119,13 +157,16 @@ func (rt *utlsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 // CloseIdleConnections 关闭两个子 transport 的空闲连接(http.Client 会调用)。
 func (rt *utlsRoundTripper) CloseIdleConnections() {
 	rt.mu.Lock()
-	h1, h2 := rt.h1, rt.h2
+	h1, h2, direct := rt.h1, rt.h2, rt.directFallback
 	rt.mu.Unlock()
 	if h1 != nil {
 		h1.CloseIdleConnections()
 	}
 	if h2 != nil {
 		h2.CloseIdleConnections()
+	}
+	if direct != nil {
+		direct.CloseIdleConnections()
 	}
 }
 
@@ -261,6 +302,34 @@ func isH2Retryable(err error) bool {
 		strings.Contains(s, "remote error: tls: no application protocol") ||
 		strings.Contains(s, "http2: server sent GOAWAY") ||
 		errors.Is(err, http2.ErrNoCachedConn)
+}
+
+func shouldRetryDirect(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(low, "unexpected eof") ||
+		strings.Contains(low, "read connect response") ||
+		strings.Contains(low, "proxy connect") ||
+		strings.Contains(low, "proxyconnect") ||
+		strings.Contains(low, "connection reset by peer")
+}
+
+func cloneRequestForRetry(req *http.Request) (*http.Request, error) {
+	cloned := req.Clone(req.Context())
+	if req.Body == nil {
+		return cloned, nil
+	}
+	if req.GetBody == nil {
+		return nil, errors.New("request body is not replayable")
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	cloned.Body = body
+	return cloned, nil
 }
 
 // bufConn 让预读过的字节流继续可读,同时保留 net.Conn 的其他方法(Close/LocalAddr 等)。

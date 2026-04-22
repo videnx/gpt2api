@@ -27,9 +27,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -146,31 +148,10 @@ func (h *ImagesHandler) ImageProxy(c *gin.Context) {
 	}
 	proxyURL := h.ImageAccResolver.ProxyURL(ctx, t.AccountID)
 
-	cli, err := chatgpt.New(chatgpt.Options{
-		AuthToken: at,
-		DeviceID:  deviceID,
-		ProxyURL:  proxyURL,
-		Cookies:   cookies,
-		Timeout:   h.upstreamTimeout(),
-	})
-	if err != nil {
-		logger.L().Warn("image proxy build client", zap.Error(err))
-		c.AbortWithStatus(http.StatusBadGateway)
-		return
-	}
-
-	signedURL, err := cli.ImageDownloadURL(ctx, t.ConversationID, ref)
-	if err != nil {
-		logger.L().Warn("image proxy download_url",
-			zap.Error(err), zap.String("task_id", taskID), zap.String("ref", ref))
-		c.AbortWithStatus(http.StatusBadGateway)
-		return
-	}
-
-	body, ct, err := cli.FetchImage(ctx, signedURL, 16*1024*1024)
+	body, ct, err := h.fetchProxyImage(ctx, t.ConversationID, ref, at, deviceID, cookies, proxyURL)
 	if err != nil {
 		logger.L().Warn("image proxy fetch",
-			zap.Error(err), zap.String("task_id", taskID))
+			zap.Error(err), zap.String("task_id", taskID), zap.String("ref", ref))
 		c.AbortWithStatus(http.StatusBadGateway)
 		return
 	}
@@ -179,4 +160,63 @@ func (h *ImagesHandler) ImageProxy(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "private, max-age=1800")
 	c.Data(http.StatusOK, ct, body)
+}
+
+func (h *ImagesHandler) fetchProxyImage(
+	ctx context.Context,
+	conversationID, ref, authToken, deviceID, cookies, proxyURL string,
+) ([]byte, string, error) {
+	if proxyURL != "" {
+		proxyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		body, ct, err := h.fetchProxyImageOnce(proxyCtx, conversationID, ref, authToken, deviceID, cookies, proxyURL)
+		cancel()
+		if err == nil {
+			return body, ct, nil
+		}
+		if !shouldRetryImageProxyDirect(err) {
+			return nil, "", err
+		}
+		logger.L().Warn("image proxy via bound proxy failed, retry direct",
+			zap.Error(err),
+			zap.Uint64("timeout_ms", 20000),
+		)
+	}
+	return h.fetchProxyImageOnce(ctx, conversationID, ref, authToken, deviceID, cookies, "")
+}
+
+func (h *ImagesHandler) fetchProxyImageOnce(
+	ctx context.Context,
+	conversationID, ref, authToken, deviceID, cookies, proxyURL string,
+) ([]byte, string, error) {
+	cli, err := chatgpt.New(chatgpt.Options{
+		AuthToken: authToken,
+		DeviceID:  deviceID,
+		ProxyURL:  proxyURL,
+		Cookies:   cookies,
+		Timeout:   h.upstreamTimeout(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	signedURL, err := cli.ImageDownloadURL(ctx, conversationID, ref)
+	if err != nil {
+		return nil, "", err
+	}
+	return cli.FetchImage(ctx, signedURL, 16*1024*1024)
+}
+
+func shouldRetryImageProxyDirect(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(low, "unexpected eof") ||
+		strings.Contains(low, "read connect response") ||
+		strings.Contains(low, "proxy connect") ||
+		strings.Contains(low, "proxyconnect") ||
+		strings.Contains(low, "connection reset by peer") ||
+		strings.Contains(low, "timeout")
 }
