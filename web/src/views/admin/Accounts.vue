@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { Upload } from '@element-plus/icons-vue'
 import * as accountApi from '@/api/accounts'
 import * as proxyApi from '@/api/proxies'
 import { formatDateShort } from '@/utils/format'
+
+const router = useRouter()
 
 // ========== 列表 & 筛选 ==========
 const loading = ref(false)
@@ -130,6 +133,26 @@ function fmtTime(v: any) {
   return s ? formatDateShort(s) : '-'
 }
 
+function asInt(v: any): number | null {
+  if (typeof v === 'number') return v
+  if (!v || typeof v !== 'object') return null
+  if ('Valid' in v && !v.Valid) return null
+  if ('Int64' in v && Number.isFinite(Number(v.Int64))) return Number(v.Int64)
+  return null
+}
+
+function sourceSummary(row: accountApi.Account | null | undefined) {
+  if (!row || row.source_kind !== 'gpt2api_sync') {
+    return '手工'
+  }
+  const remoteID = asInt(row.sync_source_account_id)
+  return `${row.source_name || '同步来源'} / #${remoteID ?? '-'}`
+}
+
+function gotoAccountSync() {
+  router.push('/admin/account-sync')
+}
+
 // ========== 状态/类型展示 ==========
 type TagType = 'success' | 'warning' | 'info' | 'danger' | 'primary'
 const statusMap: Record<string, { label: string; type: TagType }> = {
@@ -183,10 +206,14 @@ const formDefault = {
   status: 'healthy',
 }
 const form = reactive({ ...formDefault })
+const formSourceKind = ref('manual')
+const formSourceName = ref('手工')
 
 function openCreate() {
   isEdit.value = false
   Object.assign(form, { ...formDefault })
+  formSourceKind.value = 'manual'
+  formSourceName.value = '手工'
   dlg.value = true
 }
 
@@ -213,6 +240,8 @@ async function openEdit(row: accountApi.Account) {
     proxy_id: 0,
     status: row.status || 'healthy',
   })
+  formSourceKind.value = row.source_kind || 'manual'
+  formSourceName.value = sourceSummary(row)
   dlg.value = true
   // 异步拉取 AT / RT / ST 明文并回填,方便查看/修改
   secretsLoading.value = true
@@ -704,6 +733,7 @@ onMounted(() => {
           <el-button :loading="batchRunning === 'refresh'" :disabled="loading" @click="onRefreshAll">
             全部刷新
           </el-button>
+          <el-button @click="gotoAccountSync">来源同步</el-button>
           <el-dropdown trigger="click" @command="onBulkDelete">
             <el-button>批量删除</el-button>
             <template #dropdown>
@@ -920,6 +950,20 @@ onMounted(() => {
       <el-form label-width="120px" size="default">
         <el-form-item label="邮箱">
           <el-input v-model="form.email" placeholder="user@example.com" />
+        </el-form-item>
+        <el-form-item v-if="isEdit" label="来源">
+          <div class="sync-source-field">
+            <span>{{ formSourceName }}</span>
+            <el-button
+              v-if="formSourceKind === 'gpt2api_sync'"
+              link
+              size="small"
+              type="primary"
+              @click="gotoAccountSync"
+            >
+              前往来源同步页管理
+            </el-button>
+          </div>
         </el-form-item>
         <el-form-item label="账号类型">
           <el-select v-model="form.account_type" style="width: 180px">
@@ -1393,6 +1437,13 @@ onMounted(() => {
     margin-bottom: 6px;
     .stat { display: flex; gap: 6px; }
   }
+}
+
+.sync-source-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .err-list {

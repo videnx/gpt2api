@@ -301,6 +301,8 @@ func (s *Service) AccountQuotaProbeIntervalSec() int {
 func (s *Service) AccountDefaultClientID() string {
 	return firstNonEmpty(s.GetString(AccountDefaultClientID), "app_EMoamEEZ73f0CkXaXp7hrann")
 }
+func (s *Service) AccountSyncAPIEnabled() bool { return s.GetBool(AccountSyncAPIEnabled) }
+func (s *Service) AccountSyncAPIKey() string   { return strings.TrimSpace(s.GetString(AccountSyncAPIKey)) }
 
 // -- billing / recharge --
 func (s *Service) RechargeEnabled() bool    { return s.GetBool(RechargeEnabled) }

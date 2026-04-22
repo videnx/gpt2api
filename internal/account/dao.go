@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -15,6 +16,16 @@ type DAO struct{ db *sqlx.DB }
 
 func NewDAO(db *sqlx.DB) *DAO { return &DAO{db: db} }
 
+const accountSelectSQL = `
+SELECT
+  a.*,
+  COALESCE(s.name, '') AS source_name
+FROM oai_accounts a
+LEFT JOIN account_sync_sources s
+  ON s.id = a.sync_source_id
+ AND s.deleted_at IS NULL
+`
+
 // DB 暴露底层 handle 给刷新器 / 探测器用于直接原子更新(少量场景)。
 func (d *DAO) DB() *sqlx.DB { return d.db }
 
@@ -22,6 +33,9 @@ func (d *DAO) DB() *sqlx.DB { return d.db }
 func fill(a *Account) {
 	if a == nil {
 		return
+	}
+	if a.SourceKind == "" {
+		a.SourceKind = SourceKindManual
 	}
 	a.HasRT = a.RefreshTokenEnc.Valid && a.RefreshTokenEnc.String != ""
 	a.HasST = a.SessionTokenEnc.Valid && a.SessionTokenEnc.String != ""
@@ -54,7 +68,7 @@ func (d *DAO) Create(ctx context.Context, a *Account) (uint64, error) {
 func (d *DAO) GetByID(ctx context.Context, id uint64) (*Account, error) {
 	var a Account
 	err := d.db.GetContext(ctx, &a,
-		`SELECT * FROM oai_accounts WHERE id = ? AND deleted_at IS NULL`, id)
+		accountSelectSQL+` WHERE a.id = ? AND a.deleted_at IS NULL`, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -66,7 +80,23 @@ func (d *DAO) GetByID(ctx context.Context, id uint64) (*Account, error) {
 func (d *DAO) GetByEmail(ctx context.Context, email string) (*Account, error) {
 	var a Account
 	err := d.db.GetContext(ctx, &a,
-		`SELECT * FROM oai_accounts WHERE email = ? AND deleted_at IS NULL LIMIT 1`, email)
+		accountSelectSQL+` WHERE a.email = ? AND a.deleted_at IS NULL ORDER BY a.id DESC LIMIT 1`, email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	fill(&a)
+	return &a, nil
+}
+
+func (d *DAO) GetManualByEmail(ctx context.Context, email string) (*Account, error) {
+	var a Account
+	err := d.db.GetContext(ctx, &a,
+		accountSelectSQL+` WHERE a.email = ? AND a.deleted_at IS NULL AND COALESCE(a.source_kind, 'manual') = 'manual' ORDER BY a.id DESC LIMIT 1`,
+		email,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -100,7 +130,9 @@ func (d *DAO) List(ctx context.Context, status string, keyword string, offset, l
 	argsPage := append([]interface{}{}, args...)
 	argsPage = append(argsPage, limit, offset)
 	err = d.db.SelectContext(ctx, &rows,
-		"SELECT * FROM oai_accounts WHERE "+where+" ORDER BY id DESC LIMIT ? OFFSET ?", argsPage...)
+		accountSelectSQL+" WHERE "+strings.ReplaceAll(where, "deleted_at", "a.deleted_at")+" ORDER BY a.id DESC LIMIT ? OFFSET ?",
+		argsPage...,
+	)
 	fillAll(rows)
 	return rows, total, err
 }
@@ -110,11 +142,11 @@ func (d *DAO) ListDispatchable(ctx context.Context, limit int) ([]*Account, erro
 	rows := make([]*Account, 0, limit)
 	now := time.Now()
 	err := d.db.SelectContext(ctx, &rows,
-		`SELECT * FROM oai_accounts
-         WHERE deleted_at IS NULL AND status = 'healthy'
-           AND (cooldown_until IS NULL OR cooldown_until <= ?)
-           AND (token_expires_at IS NULL OR token_expires_at > ?)
-         ORDER BY CASE WHEN last_used_at IS NULL THEN 0 ELSE 1 END, last_used_at ASC
+		accountSelectSQL+`
+         WHERE a.deleted_at IS NULL AND a.status = 'healthy'
+           AND (a.cooldown_until IS NULL OR a.cooldown_until <= ?)
+           AND (a.token_expires_at IS NULL OR a.token_expires_at > ?)
+         ORDER BY CASE WHEN a.last_used_at IS NULL THEN 0 ELSE 1 END, a.last_used_at ASC
          LIMIT ?`, now, now, limit)
 	fillAll(rows)
 	return rows, err
@@ -126,13 +158,14 @@ func (d *DAO) ListNeedRefresh(ctx context.Context, aheadSec int, limit int) ([]*
 	rows := make([]*Account, 0, limit)
 	threshold := time.Now().Add(time.Duration(aheadSec) * time.Second)
 	err := d.db.SelectContext(ctx, &rows,
-		`SELECT * FROM oai_accounts
-         WHERE deleted_at IS NULL
-           AND status <> 'dead'
-           AND (refresh_token_enc IS NOT NULL OR session_token_enc IS NOT NULL)
-           AND token_expires_at IS NOT NULL
-           AND token_expires_at <= ?
-         ORDER BY token_expires_at ASC
+		accountSelectSQL+`
+         WHERE a.deleted_at IS NULL
+           AND a.status <> 'dead'
+           AND COALESCE(a.source_kind, 'manual') <> 'gpt2api_sync'
+           AND (a.refresh_token_enc IS NOT NULL OR a.session_token_enc IS NOT NULL)
+           AND a.token_expires_at IS NOT NULL
+           AND a.token_expires_at <= ?
+         ORDER BY a.token_expires_at ASC
          LIMIT ?`, threshold, limit)
 	fillAll(rows)
 	return rows, err
@@ -143,16 +176,37 @@ func (d *DAO) ListNeedProbeQuota(ctx context.Context, minIntervalSec int, limit 
 	rows := make([]*Account, 0, limit)
 	threshold := time.Now().Add(-time.Duration(minIntervalSec) * time.Second)
 	err := d.db.SelectContext(ctx, &rows,
-		`SELECT * FROM oai_accounts
-         WHERE deleted_at IS NULL
-           AND status = 'healthy'
-           AND (token_expires_at IS NULL OR token_expires_at > NOW())
-           AND (image_quota_updated_at IS NULL OR image_quota_updated_at <= ?)
-         ORDER BY CASE WHEN image_quota_updated_at IS NULL THEN 0 ELSE 1 END,
-                  image_quota_updated_at ASC
+		accountSelectSQL+`
+         WHERE a.deleted_at IS NULL
+           AND a.status = 'healthy'
+           AND (a.token_expires_at IS NULL OR a.token_expires_at > NOW())
+           AND (a.image_quota_updated_at IS NULL OR a.image_quota_updated_at <= ?)
+         ORDER BY CASE WHEN a.image_quota_updated_at IS NULL THEN 0 ELSE 1 END,
+                  a.image_quota_updated_at ASC
          LIMIT ?`, threshold, limit)
 	fillAll(rows)
 	return rows, err
+}
+
+func (d *DAO) GetBySyncIdentity(ctx context.Context, sourceID, sourceAccountID uint64) (*Account, error) {
+	var a Account
+	err := d.db.GetContext(ctx, &a,
+		accountSelectSQL+`
+        WHERE a.deleted_at IS NULL
+          AND a.sync_source_id = ?
+          AND a.sync_source_account_id = ?
+        LIMIT 1`,
+		sourceID,
+		sourceAccountID,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	fill(&a)
+	return &a, nil
 }
 
 // ListAllActiveIDs 用于批量刷新 / 批量探测:返回未软删的所有 id。

@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/432539/gpt2api/internal/account"
+	"github.com/432539/gpt2api/internal/accountsync"
 	"github.com/432539/gpt2api/internal/apikey"
 	"github.com/432539/gpt2api/internal/audit"
 	"github.com/432539/gpt2api/internal/auth"
@@ -234,6 +235,10 @@ func main() {
 	accountH := account.NewHandler(accSvc)
 	accRefresher := account.NewRefresher(accSvc, settingsSvc, log.Named("account-refresh"))
 	accQuota := account.NewQuotaProber(accSvc, settingsSvc, log.Named("account-quota"))
+	accountSyncDAO := accountsync.NewDAO(sqldb)
+	accountSyncSvc := accountsync.NewService(accountSyncDAO, accSvc, cipher)
+	accountSyncH := accountsync.NewAdminHandler(accountSyncSvc)
+	syncAPIH := accountsync.NewSyncAPIHandler(accSvc)
 
 	// 账号→代理 解析器:让 refresh / probe 走账号自身绑定的代理,
 	// 避免从境内直连 chatgpt.com / auth.openai.com 时被中间设备 TLS 劫持。
@@ -245,6 +250,7 @@ func main() {
 	accountH.SetProber(accQuota)
 	accountH.SetSettings(settingsSvc)
 	accountH.SetProxyResolver(acctProxyResolver)
+	accQuota.SetSourceSyncRecoverer(accountSyncSvc)
 
 	// 把 resolver 注入到图片代理端点:下载图片时按 account_id 解出 AT/cookies/proxy。
 	imagesH.ImageAccResolver = acctProxyResolver
@@ -265,6 +271,8 @@ func main() {
 		KeyH:     apikey.NewHandler(keySvc),
 		ProxyH:   proxyH,
 		AccountH: accountH,
+		AccountSyncH: accountSyncH,
+		SyncAPIH:     syncAPIH,
 
 		GatewayH: gwH,
 		ImagesH:  imagesH,
@@ -285,7 +293,8 @@ func main() {
 		RechargeH:      rechargeH,
 		AdminRechargeH: adminRechargeH,
 
-		SettingsH: settingsH,
+		SettingsH:   settingsH,
+		SettingsSvc: settingsSvc,
 	}
 
 	r := server.New(deps)

@@ -63,6 +63,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Account, error) 
 	if in.Email == "" || in.AuthToken == "" {
 		return nil, errors.New("email 和 auth_token 不能为空")
 	}
+	existingManual, err := s.dao.GetManualByEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	if existingManual != nil {
+		return nil, errors.New("邮箱已存在")
+	}
 	atEnc, err := s.cipher.EncryptString(in.AuthToken)
 	if err != nil {
 		return nil, err
@@ -140,6 +147,13 @@ func (s *Service) Update(ctx context.Context, id uint64, in UpdateInput) (*Accou
 		return nil, err
 	}
 	if in.Email != "" {
+		existingManual, err := s.dao.GetManualByEmail(ctx, in.Email)
+		if err != nil {
+			return nil, err
+		}
+		if existingManual != nil && existingManual.ID != a.ID && existingManual.SourceKind == SourceKindManual {
+			return nil, errors.New("邮箱已存在")
+		}
 		a.Email = in.Email
 	}
 	if in.AuthToken != "" {

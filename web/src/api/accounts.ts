@@ -3,6 +3,13 @@ import { http } from './http'
 export interface Account {
   id: number
   email: string
+  source_kind: string
+  sync_source_id?: { Int64: number; Valid: boolean } | number | null
+  sync_source_account_id?: { Int64: number; Valid: boolean } | number | null
+  auto_sync_enabled?: boolean
+  last_source_sync_at?: { Time: string; Valid: boolean } | string | null
+  last_source_sync_error?: string
+  source_name?: string
   client_id: string
   chatgpt_account_id: string
   account_type: string            // codex / chatgpt

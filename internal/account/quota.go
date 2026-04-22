@@ -23,6 +23,10 @@ type QuotaSettings interface {
 	AccountRefreshConcurrency() int // 复用刷新并发上限
 }
 
+type SourceSyncRecoverer interface {
+	TryAutoSyncAccount(ctx context.Context, accountID uint64, reason string) (bool, error)
+}
+
 // QuotaResult 探测结果。
 type QuotaResult struct {
 	AccountID       uint64    `json:"account_id"`
@@ -44,6 +48,7 @@ type QuotaProber struct {
 	client   *http.Client
 
 	proxyResolver AccountProxyResolver
+	sourceSyncRecoverer SourceSyncRecoverer
 
 	kick chan struct{}
 }
@@ -62,6 +67,7 @@ func NewQuotaProber(svc *Service, settings QuotaSettings, logger *zap.Logger) *Q
 
 // SetProxyResolver 注入账号代理解析器;未注入则直连。
 func (q *QuotaProber) SetProxyResolver(pr AccountProxyResolver) { q.proxyResolver = pr }
+func (q *QuotaProber) SetSourceSyncRecoverer(r SourceSyncRecoverer) { q.sourceSyncRecoverer = r }
 
 // clientFor 参见 Refresher.clientFor 的语义。
 func (q *QuotaProber) clientFor(ctx context.Context, accountID uint64) *http.Client {
@@ -176,11 +182,26 @@ func (q *QuotaProber) ProbeOne(ctx context.Context, a *Account) (*QuotaResult, e
 
 	probe, probeErr := q.doProbe(ctx, a.ID, at)
 	if probeErr != nil {
+		if ShouldAttemptSourceAutoSync(a, probeErr) && q.sourceSyncRecoverer != nil {
+			recovered, recoverErr := q.sourceSyncRecoverer.TryAutoSyncAccount(ctx, a.ID, probeErr.Error())
+			if recoverErr == nil && recovered {
+				reloaded, reloadErr := q.svc.dao.GetByID(ctx, a.ID)
+				if reloadErr == nil && reloaded != nil {
+					if newAT, decryptErr := q.svc.cipher.DecryptString(reloaded.AuthTokenEnc); decryptErr == nil && newAT != "" {
+						probe, probeErr = q.doProbe(ctx, reloaded.ID, newAT)
+						if probeErr == nil {
+							goto applyResult
+						}
+					}
+				}
+			}
+		}
 		res.Error = friendlyProbeErr(probeErr)
 		_ = q.svc.dao.ApplyQuotaResult(ctx, a.ID, -1, -1, nil)
 		return res, probeErr
 	}
 
+applyResult:
 	var resetPtr *time.Time
 	if !probe.resetAt.IsZero() {
 		resetPtr = &probe.resetAt

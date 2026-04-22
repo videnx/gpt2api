@@ -388,7 +388,7 @@ func (s *Service) importOne(ctx context.Context, idx int, it ImportSource, opt I
 	}
 
 	// 查是否已存在
-	existing, err := s.dao.GetByEmail(ctx, it.Email)
+	existing, err := s.dao.GetManualByEmail(ctx, it.Email)
 	if err != nil {
 		out.Status = "failed"
 		out.Reason = "查询失败:" + err.Error()

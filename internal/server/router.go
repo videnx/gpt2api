@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/432539/gpt2api/internal/account"
+	"github.com/432539/gpt2api/internal/accountsync"
 	"github.com/432539/gpt2api/internal/apikey"
 	"github.com/432539/gpt2api/internal/audit"
 	"github.com/432539/gpt2api/internal/auth"
@@ -35,6 +36,8 @@ type Deps struct {
 	KeyH       *apikey.Handler
 	ProxyH     *proxy.Handler
 	AccountH   *account.Handler
+	AccountSyncH *accountsync.AdminHandler
+	SyncAPIH     *accountsync.SyncAPIHandler
 
 	GatewayH *gateway.Handler
 	ImagesH  *gateway.ImagesHandler
@@ -56,7 +59,8 @@ type Deps struct {
 	RechargeH      *recharge.Handler
 	AdminRechargeH *recharge.AdminHandler
 
-	SettingsH *settings.Handler
+	SettingsH   *settings.Handler
+	SettingsSvc *settings.Service
 }
 
 // New 构建 gin.Engine 并挂载所有路由。
@@ -156,6 +160,13 @@ func New(d *Deps) *gin.Engine {
 			pub.POST("/epay/notify", d.RechargeH.EPayNotify)
 			pub.GET("/epay/notify", d.RechargeH.EPayNotify)
 		}
+		if d.SyncAPIH != nil && d.SettingsSvc != nil {
+			syncGroup := api.Group("/sync", accountsync.SyncAPIAuth(d.SettingsSvc))
+			{
+				syncGroup.GET("/accounts", d.SyncAPIH.ListAccounts)
+				syncGroup.POST("/accounts/pull", d.SyncAPIH.PullAccounts)
+			}
+		}
 
 		// admin 全组强制 RequireAdmin;所有写操作再通过 audit.Middleware 自动落审计。
 		adminMW := []gin.HandlerFunc{
@@ -202,6 +213,20 @@ func New(d *Deps) *gin.Engine {
 				ag.POST("/:id/probe-quota", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountH.ProbeQuota)
 				ag.POST("/:id/bind-proxy", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountH.BindProxy)
 				ag.DELETE("/:id/bind-proxy", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountH.UnbindProxy)
+			}
+			if d.AccountSyncH != nil {
+				sg := admin.Group("/account-sync", middleware.RequirePerm(rbac.PermAccountRead, rbac.PermAccountWrite))
+				{
+					sg.GET("/sources", d.AccountSyncH.ListSources)
+					sg.POST("/sources", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountSyncH.CreateSource)
+					sg.PATCH("/sources/:id", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountSyncH.UpdateSource)
+					sg.DELETE("/sources/:id", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountSyncH.DeleteSource)
+					sg.POST("/preview", d.AccountSyncH.Preview)
+					sg.POST("/apply", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountSyncH.Apply)
+					sg.GET("/accounts", d.AccountSyncH.ListSyncedAccounts)
+					sg.POST("/accounts/:id/resync", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountSyncH.ResyncAccount)
+					sg.PATCH("/accounts/:id/auto-sync", middleware.RequirePerm(rbac.PermAccountWrite), d.AccountSyncH.UpdateAutoSync)
+				}
 			}
 
 			// ---- 用户管理 ----

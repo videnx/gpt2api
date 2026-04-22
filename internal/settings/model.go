@@ -78,6 +78,8 @@ const (
 	AccountQuotaProbeEnabled     = "account.quota_probe_enabled"
 	AccountQuotaProbeIntervalSec = "account.quota_probe_interval_sec"
 	AccountDefaultClientID       = "account.default_client_id"
+	AccountSyncAPIEnabled        = "account.sync_api_enabled"
+	AccountSyncAPIKey            = "account.sync_api_key"
 
 	// 计费与充值
 	BillingCreditPerCNY         = "billing.credit_per_cny"
@@ -147,6 +149,8 @@ var Defs = []KeyDef{
 	{Key: AccountQuotaProbeEnabled, Type: "bool", Category: "gateway", Default: "true", Label: "账号额度自动探测", Desc: "后台定期查询账号的图片剩余额度"},
 	{Key: AccountQuotaProbeIntervalSec, Type: "int", Category: "gateway", Default: "900", Label: "额度探测最小间隔(秒)", Desc: "同一账号两次探测之间的最小间隔,避免过度请求"},
 	{Key: AccountDefaultClientID, Type: "string", Category: "gateway", Default: "app_EMoamEEZ73f0CkXaXp7hrann", Label: "导入账号默认 client_id", Desc: "JSON 未指定时使用的 OAuth client_id"},
+	{Key: AccountSyncAPIEnabled, Type: "bool", Category: "gateway", Default: "false", Label: "账号同步 API", Desc: "开启后允许来源站点通过共享密钥访问 /api/sync/accounts"},
+	{Key: AccountSyncAPIKey, Type: "string", Category: "gateway", Default: "", Label: "账号同步 API 密钥", Desc: "供下游来源同步调用的共享密钥"},
 
 	// ---------- 计费与充值 ----------
 	{Key: BillingCreditPerCNY, Type: "int", Category: "billing", Default: "10000", Label: "1 元 = N 积分·厘", Desc: "展示用换算;默认 10000"},

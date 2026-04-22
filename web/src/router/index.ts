@@ -60,6 +60,8 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '充值订单', perm: 'recharge:manage' } },
       { path: 'accounts', component: () => import('@/views/admin/Accounts.vue'),
         meta: { title: 'GPT账号', perm: 'account:read' } },
+      { path: 'account-sync', component: () => import('@/views/admin/AccountSync.vue'),
+        meta: { title: '来源同步', perm: 'account:read' } },
       { path: 'proxies', component: () => import('@/views/admin/Proxies.vue'),
         meta: { title: '代理管理', perm: 'proxy:read' } },
       { path: 'models', component: () => import('@/views/admin/Models.vue'),
