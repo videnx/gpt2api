@@ -127,15 +127,30 @@ func (s *Service) BuildPreview(ctx context.Context, input PreviewInput) (*Previe
 		pageSize = 200
 	}
 
-	items, total, currentPage, currentPageSize, err := s.client.ListAccounts(
-		ctx,
-		source.BaseURL,
-		source.BasePath,
-		adminKey,
-		page,
-		pageSize,
-		input.Keyword,
-	)
+	var items []UpstreamAccountItem
+	var total int64
+	var currentPage int
+	var currentPageSize int
+	if strings.TrimSpace(input.Keyword) == "" {
+		items, total, currentPage, currentPageSize, err = s.client.ListAccounts(
+			ctx,
+			source.BaseURL,
+			source.BasePath,
+			adminKey,
+			page,
+			pageSize,
+			input.Keyword,
+		)
+	} else {
+		items, total, currentPage, currentPageSize, err = s.listFilteredPreviewAccounts(
+			ctx,
+			source,
+			adminKey,
+			input.Keyword,
+			page,
+			pageSize,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +200,46 @@ func (s *Service) BuildPreview(ctx context.Context, input PreviewInput) (*Previe
 		Page:     currentPage,
 		PageSize: currentPageSize,
 	}, nil
+}
+
+func (s *Service) listFilteredPreviewAccounts(
+	ctx context.Context,
+	source *SyncSource,
+	adminKey string,
+	keyword string,
+	page int,
+	pageSize int,
+) ([]UpstreamAccountItem, int64, int, int, error) {
+	const upstreamPageSize = 200
+
+	matches := make([]UpstreamAccountItem, 0, upstreamPageSize)
+	upstreamPage := 1
+	for {
+		rows, total, currentPage, currentPageSize, err := s.client.ListAccounts(
+			ctx,
+			source.BaseURL,
+			source.BasePath,
+			adminKey,
+			upstreamPage,
+			upstreamPageSize,
+			keyword,
+		)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+		for _, row := range rows {
+			if matchesPreviewKeyword(row, keyword) {
+				matches = append(matches, row)
+			}
+		}
+		if len(rows) == 0 || int64(currentPage*currentPageSize) >= total {
+			break
+		}
+		upstreamPage++
+	}
+
+	items, total, currentPage, currentPageSize := paginatePreviewItems(matches, page, pageSize)
+	return items, total, currentPage, currentPageSize, nil
 }
 
 func (s *Service) ApplyPreview(ctx context.Context, input ApplyInput) (*ApplyResult, error) {
@@ -451,7 +506,7 @@ func (s *Service) encryptRemoteSecrets(remote UpstreamAccountItem) (string, sql.
 	var sessionEnc sql.NullString
 
 	var expires sql.NullTime
-	if trimmed := strings.TrimSpace(remote.Credentials.ExpiresAt); trimmed != "" {
+	if trimmed := strings.TrimSpace(string(remote.Credentials.ExpiresAt)); trimmed != "" {
 		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
 			expires = sql.NullTime{Time: parsed, Valid: true}
 		}
@@ -545,6 +600,39 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func matchesPreviewKeyword(item UpstreamAccountItem, keyword string) bool {
+	needle := strings.ToLower(strings.TrimSpace(keyword))
+	if needle == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(item.Name), needle) ||
+		strings.Contains(strings.ToLower(strings.TrimSpace(item.Email())), needle) ||
+		strings.Contains(strings.ToLower(strings.TrimSpace(item.Notes)), needle)
+}
+
+func paginatePreviewItems(items []UpstreamAccountItem, page int, pageSize int) ([]UpstreamAccountItem, int64, int, int) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+
+	total := int64(len(items))
+	start := (page - 1) * pageSize
+	if start >= len(items) {
+		return []UpstreamAccountItem{}, total, page, pageSize
+	}
+	end := start + pageSize
+	if end > len(items) {
+		end = len(items)
+	}
+	return items[start:end], total, page, pageSize
 }
 
 func parseJWTExp(token string) time.Time {

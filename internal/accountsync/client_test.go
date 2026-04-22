@@ -44,7 +44,7 @@ func TestClientListAccountsUsesSub2APIAdminProtocol(t *testing.T) {
 							"email":         "alpha@example.com",
 							"client_id":     "app-1",
 							"plan_type":     "plus",
-							"expires_at":    "2026-04-23T00:00:00Z",
+							"expires_at":    1777334400,
 						},
 					},
 				},
@@ -108,6 +108,9 @@ func TestClientListAccountsUsesSub2APIAdminProtocol(t *testing.T) {
 	}
 	if items[0].Email() != "alpha@example.com" {
 		t.Fatalf("items[0].Email() = %q, want %q", items[0].Email(), "alpha@example.com")
+	}
+	if items[0].Credentials.ExpiresAt != "1777334400" {
+		t.Fatalf("items[0].Credentials.ExpiresAt = %q, want %q", items[0].Credentials.ExpiresAt, "1777334400")
 	}
 	if !items[0].HasAccessToken() || !items[0].HasRefreshToken() {
 		t.Fatalf("expected credentials to be present in parsed item")

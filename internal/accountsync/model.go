@@ -2,6 +2,8 @@ package accountsync
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -67,12 +69,12 @@ type ApplyInput struct {
 }
 
 type UpstreamAccountCredentials struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	Email        string `json:"email"`
-	ClientID     string `json:"client_id"`
-	PlanType     string `json:"plan_type"`
-	ExpiresAt    string `json:"expires_at"`
+	AccessToken  string         `json:"access_token"`
+	RefreshToken string         `json:"refresh_token"`
+	Email        string         `json:"email"`
+	ClientID     string         `json:"client_id"`
+	PlanType     string         `json:"plan_type"`
+	ExpiresAt    FlexibleString `json:"expires_at"`
 }
 
 type UpstreamAccountProxy struct {
@@ -117,6 +119,29 @@ func (item UpstreamAccountItem) HasAccessToken() bool {
 
 func (item UpstreamAccountItem) HasRefreshToken() bool {
 	return item.Credentials.RefreshToken != ""
+}
+
+type FlexibleString string
+
+func (s *FlexibleString) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = ""
+		return nil
+	}
+
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*s = FlexibleString(text)
+		return nil
+	}
+
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err == nil {
+		*s = FlexibleString(number.String())
+		return nil
+	}
+
+	return fmt.Errorf("unsupported flexible string value: %s", string(data))
 }
 
 type PreviewItem struct {
