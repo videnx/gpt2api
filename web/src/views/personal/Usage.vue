@@ -170,6 +170,10 @@ function statusLabel(s: string) {
   return statusMap[s]?.label || s || '-'
 }
 
+function usageAccountLabel(row: meApi.UsageItem) {
+  return row.account_email || (row.account_id ? `#${row.account_id}` : '-')
+}
+
 // ---------- 积分流水 ----------
 const creditLoading = ref(false)
 const creditItems = ref<meApi.MyCreditLog[]>([])
@@ -485,6 +489,11 @@ onMounted(() => {
           <el-table :data="logItems" stripe size="small" v-loading="logLoading" empty-text="暂无记录">
             <el-table-column prop="created_at" label="时间" width="170">
               <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="账号" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span>{{ usageAccountLabel(row) }}</span>
+              </template>
             </el-table-column>
             <el-table-column label="模型" min-width="150">
               <template #default="{ row }">

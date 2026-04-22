@@ -149,6 +149,17 @@ function sourceSummary(row: accountApi.Account | null | undefined) {
   return `${row.source_name || '同步来源'} / #${remoteID ?? '-'}`
 }
 
+function canManualRefresh(row: accountApi.Account | null | undefined) {
+  return !!row && row.source_kind !== 'gpt2api_sync'
+}
+
+function proxySummary(row: accountApi.Account | null | undefined) {
+  if (!row?.proxy_host) return '-'
+  return row.proxy_port && row.proxy_port > 0
+    ? `${row.proxy_host}:${row.proxy_port}`
+    : row.proxy_host
+}
+
 function gotoAccountSync() {
   router.push('/admin/account-sync')
 }
@@ -402,7 +413,7 @@ const batchRunning = ref<'none' | 'refresh' | 'probe'>('none')
 async function onRefreshAll() {
   if (total.value === 0) { ElMessage.info('暂无账号'); return }
   try {
-    await ElMessageBox.confirm(`将并发刷新全部账号(共 ${total.value} 个),可能耗时较久,是否继续?`, '批量刷新', {
+    await ElMessageBox.confirm(`将并发刷新全部可刷新账号(同步来源账号会自动跳过),可能耗时较久,是否继续?`, '批量刷新', {
       confirmButtonText: '开始', cancelButtonText: '取消',
     })
   } catch { return }
@@ -783,7 +794,7 @@ onMounted(() => {
         <el-form-item class="auto-refresh-item">
           <el-tooltip
             placement="top"
-            content="开启后:AT 距离过期 < 1 天的账号会被后台自动续期;状态为「失效 / 可疑」的账号不会刷新"
+            content="开启后:AT 距离过期 < 1 天的非同步来源账号会被后台自动续期;状态为「失效 / 可疑」的账号不会刷新"
           >
             <el-checkbox
               v-model="autoRefreshEnabled"
@@ -894,6 +905,11 @@ onMounted(() => {
             </el-tooltip>
           </template>
         </el-table-column>
+        <el-table-column label="代理" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ proxySummary(row) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="最近刷新" min-width="148" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="refresh-cell">
@@ -916,6 +932,7 @@ onMounted(() => {
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button
+              v-if="canManualRefresh(row)"
               link type="primary" size="small"
               :loading="refreshingIds.has(row.id)"
               @click="onRefreshOne(row)"

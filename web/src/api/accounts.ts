@@ -6,6 +6,9 @@ export interface Account {
   source_kind: string
   sync_source_id?: { Int64: number; Valid: boolean } | number | null
   sync_source_account_id?: { Int64: number; Valid: boolean } | number | null
+  proxy_id?: { Int64: number; Valid: boolean } | number | null
+  proxy_host?: string
+  proxy_port?: number
   auto_sync_enabled?: boolean
   last_source_sync_at?: { Time: string; Valid: boolean } | string | null
   last_source_sync_error?: string

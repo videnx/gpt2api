@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -19,11 +18,19 @@ func NewDAO(db *sqlx.DB) *DAO { return &DAO{db: db} }
 const accountSelectSQL = `
 SELECT
   a.*,
-  COALESCE(s.name, '') AS source_name
+  COALESCE(s.name, '') AS source_name,
+  ap.proxy_id AS proxy_id,
+  COALESCE(p.host, '') AS proxy_host,
+  COALESCE(p.port, 0) AS proxy_port
 FROM oai_accounts a
 LEFT JOIN account_sync_sources s
   ON s.id = a.sync_source_id
  AND s.deleted_at IS NULL
+LEFT JOIN account_proxy_bindings ap
+  ON ap.account_id = a.id
+LEFT JOIN proxies p
+  ON p.id = ap.proxy_id
+ AND p.deleted_at IS NULL
 `
 
 // DB 暴露底层 handle 给刷新器 / 探测器用于直接原子更新(少量场景)。
@@ -112,25 +119,25 @@ func (d *DAO) List(ctx context.Context, status string, keyword string, offset, l
 	var err error
 	var rows []*Account
 
-	where := "deleted_at IS NULL"
+	where := "a.deleted_at IS NULL"
 	args := []interface{}{}
 	if status != "" {
-		where += " AND status = ?"
+		where += " AND a.status = ?"
 		args = append(args, status)
 	}
 	if keyword != "" {
-		where += " AND (email LIKE ? OR notes LIKE ?)"
+		where += " AND (a.email LIKE ? OR a.notes LIKE ?)"
 		like := "%" + keyword + "%"
 		args = append(args, like, like)
 	}
 
-	if err = d.db.GetContext(ctx, &total, "SELECT COUNT(*) FROM oai_accounts WHERE "+where, args...); err != nil {
+	if err = d.db.GetContext(ctx, &total, "SELECT COUNT(*) FROM oai_accounts a WHERE "+where, args...); err != nil {
 		return nil, 0, err
 	}
 	argsPage := append([]interface{}{}, args...)
 	argsPage = append(argsPage, limit, offset)
 	err = d.db.SelectContext(ctx, &rows,
-		accountSelectSQL+" WHERE "+strings.ReplaceAll(where, "deleted_at", "a.deleted_at")+" ORDER BY a.id DESC LIMIT ? OFFSET ?",
+		accountSelectSQL+" WHERE "+where+" ORDER BY a.id DESC LIMIT ? OFFSET ?",
 		argsPage...,
 	)
 	fillAll(rows)
@@ -214,6 +221,16 @@ func (d *DAO) ListAllActiveIDs(ctx context.Context) ([]uint64, error) {
 	ids := make([]uint64, 0, 128)
 	err := d.db.SelectContext(ctx, &ids,
 		`SELECT id FROM oai_accounts WHERE deleted_at IS NULL ORDER BY id ASC`)
+	return ids, err
+}
+
+func (d *DAO) ListAllManualRefreshableIDs(ctx context.Context) ([]uint64, error) {
+	ids := make([]uint64, 0, 128)
+	err := d.db.SelectContext(ctx, &ids,
+		`SELECT id FROM oai_accounts
+         WHERE deleted_at IS NULL
+           AND COALESCE(source_kind, 'manual') <> 'gpt2api_sync'
+         ORDER BY id ASC`)
 	return ids, err
 }
 

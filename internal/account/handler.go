@@ -439,6 +439,15 @@ func (h *Handler) Refresh(c *gin.Context) {
 		return
 	}
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	a, err := h.svc.Get(c.Request.Context(), id)
+	if err != nil {
+		resp.NotFound(c, err.Error())
+		return
+	}
+	if !CanManualRefresh(a) {
+		resp.BadRequest(c, "同步来源账号不允许手动刷新，请改用探测或来源同步")
+		return
+	}
 	res, err := h.refresher.RefreshByID(c.Request.Context(), id)
 	if err != nil {
 		resp.Internal(c, err.Error())
@@ -454,7 +463,7 @@ func (h *Handler) RefreshAll(c *gin.Context) {
 		resp.Internal(c, "刷新器未初始化")
 		return
 	}
-	ids, err := h.svc.dao.ListAllActiveIDs(c.Request.Context())
+	ids, err := h.svc.dao.ListAllManualRefreshableIDs(c.Request.Context())
 	if err != nil {
 		resp.Internal(c, err.Error())
 		return

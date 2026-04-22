@@ -216,6 +216,27 @@ async function loadPreview() {
   }
 }
 
+async function onPreviewSearch() {
+  previewPage.value = 1
+  await loadPreview()
+}
+
+async function onPreviewSourceChange() {
+  previewPage.value = 1
+  await loadPreview()
+}
+
+async function onPreviewPageChange(page: number) {
+  previewPage.value = page
+  await loadPreview()
+}
+
+async function onPreviewPageSizeChange(size: number) {
+  previewPageSize.value = size
+  previewPage.value = 1
+  await loadPreview()
+}
+
 function onPreviewSelectionChange(rows: AccountSyncPreviewItem[]) {
   selectedPreviewIds.value = rows.map((item) => item.remote.id)
 }
@@ -257,6 +278,27 @@ async function loadSyncedAccounts() {
   } finally {
     syncedLoading.value = false
   }
+}
+
+async function onSyncedSearch() {
+  syncedPage.value = 1
+  await loadSyncedAccounts()
+}
+
+async function onSyncedSourceChange() {
+  syncedPage.value = 1
+  await loadSyncedAccounts()
+}
+
+async function onSyncedPageChange(page: number) {
+  syncedPage.value = page
+  await loadSyncedAccounts()
+}
+
+async function onSyncedPageSizeChange(size: number) {
+  syncedPageSize.value = size
+  syncedPage.value = 1
+  await loadSyncedAccounts()
 }
 
 async function onResyncAccount(row: Account) {
@@ -342,11 +384,22 @@ onMounted(async () => {
 
         <el-tab-pane label="远端预览与导入" name="preview">
           <div class="panel-toolbar">
-            <el-select v-model="previewSourceId" placeholder="选择来源" style="width: 260px">
+            <el-select
+              v-model="previewSourceId"
+              placeholder="选择来源"
+              style="width: 260px"
+              @change="onPreviewSourceChange"
+            >
               <el-option v-for="row in sources" :key="row.id" :label="row.name" :value="row.id" />
             </el-select>
-            <el-input v-model="previewKeyword" placeholder="邮箱关键词" clearable style="width: 260px" />
-            <el-button type="primary" @click="loadPreview">获取预览</el-button>
+            <el-input
+              v-model="previewKeyword"
+              placeholder="名称 / 邮箱 / 备注"
+              clearable
+              style="width: 260px"
+              @keyup.enter="onPreviewSearch"
+            />
+            <el-button type="primary" @click="onPreviewSearch">获取预览</el-button>
             <el-button
               :disabled="selectedPreviewIds.length === 0"
               :loading="applyingPreview"
@@ -404,15 +457,39 @@ onMounted(async () => {
               </template>
             </el-table-column>
           </el-table>
+          <div class="panel-pager">
+            <el-pagination
+              background
+              :total="previewTotal"
+              :current-page="previewPage"
+              :page-size="previewPageSize"
+              :page-sizes="[20, 50, 100, 200]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="onPreviewPageChange"
+              @size-change="onPreviewPageSizeChange"
+            />
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="已同步账号" name="accounts">
           <div class="panel-toolbar">
-            <el-select v-model="syncedSourceId" clearable placeholder="按来源筛选" style="width: 260px">
+            <el-select
+              v-model="syncedSourceId"
+              clearable
+              placeholder="按来源筛选"
+              style="width: 260px"
+              @change="onSyncedSourceChange"
+            >
               <el-option v-for="row in sources" :key="row.id" :label="row.name" :value="row.id" />
             </el-select>
-            <el-input v-model="syncedKeyword" placeholder="邮箱 / 来源关键词" clearable style="width: 260px" />
-            <el-button type="primary" @click="loadSyncedAccounts">查询</el-button>
+            <el-input
+              v-model="syncedKeyword"
+              placeholder="邮箱 / 来源关键词"
+              clearable
+              style="width: 260px"
+              @keyup.enter="onSyncedSearch"
+            />
+            <el-button type="primary" @click="onSyncedSearch">查询</el-button>
           </div>
 
           <el-table v-loading="syncedLoading" :data="syncedRows" stripe row-key="id">
@@ -462,6 +539,18 @@ onMounted(async () => {
               </template>
             </el-table-column>
           </el-table>
+          <div class="panel-pager">
+            <el-pagination
+              background
+              :total="syncedTotal"
+              :current-page="syncedPage"
+              :page-size="syncedPageSize"
+              :page-sizes="[20, 50, 100, 200]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="onSyncedPageChange"
+              @size-change="onSyncedPageSizeChange"
+            />
+          </div>
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -502,5 +591,11 @@ onMounted(async () => {
   gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 16px;
+}
+
+.panel-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
 }
 </style>

@@ -48,6 +48,7 @@ type ItemRow struct {
 	Status           string    `db:"status" json:"status"`
 	ErrorCode        string    `db:"error_code" json:"error_code"`
 	IP               string    `db:"ip" json:"ip"`
+	AccountEmail     string    `db:"account_email" json:"account_email"`
 	CreatedAt        time.Time `db:"created_at" json:"created_at"`
 }
 
@@ -149,18 +150,7 @@ func (d *QueryDAO) List(ctx context.Context, f Filter, offset, limit int) ([]Ite
 		offset = 0
 	}
 
-	q := fmt.Sprintf(`
-SELECT u.id, u.user_id, u.key_id, u.model_id,
-       COALESCE(m.slug, '') AS model_slug,
-       u.account_id, u.request_id, u.type,
-       u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens,
-       u.image_count, u.credit_cost, u.duration_ms, u.status, u.error_code, u.ip,
-       u.created_at
-FROM usage_logs u
-LEFT JOIN models m ON m.id = u.model_id
-%s
-ORDER BY u.id DESC
-LIMIT ? OFFSET ?`, where)
+	q := buildListQuery(where) + "\nORDER BY u.id DESC\nLIMIT ? OFFSET ?"
 
 	rows := make([]ItemRow, 0, limit)
 	err := d.db.SelectContext(ctx, &rows, q, append(args, limit, offset)...)
@@ -174,6 +164,20 @@ LIMIT ? OFFSET ?`, where)
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+func buildListQuery(where string) string {
+	return fmt.Sprintf(`
+SELECT u.id, u.user_id, u.key_id, u.model_id,
+       COALESCE(m.slug, '') AS model_slug,
+       u.account_id, COALESCE(a.email, '') AS account_email, u.request_id, u.type,
+       u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens,
+       u.image_count, u.credit_cost, u.duration_ms, u.status, u.error_code, u.ip,
+       u.created_at
+FROM usage_logs u
+LEFT JOIN models m ON m.id = u.model_id
+LEFT JOIN oai_accounts a ON a.id = u.account_id
+%s`, where)
 }
 
 // Overall 汇总。

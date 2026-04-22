@@ -26,6 +26,7 @@ export interface UsageItem {
   model_id: number
   model_slug: string
   account_id: number
+  account_email: string
   request_id: string
   type: 'chat' | 'image' | string
   input_tokens: number
