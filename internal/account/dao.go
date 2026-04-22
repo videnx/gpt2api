@@ -150,7 +150,7 @@ func (d *DAO) ListDispatchable(ctx context.Context, limit int) ([]*Account, erro
 	now := time.Now()
 	err := d.db.SelectContext(ctx, &rows,
 		accountSelectSQL+`
-         WHERE a.deleted_at IS NULL AND a.status = 'healthy'
+         WHERE a.deleted_at IS NULL AND a.status IN ('healthy', 'active')
            AND (a.cooldown_until IS NULL OR a.cooldown_until <= ?)
            AND (a.token_expires_at IS NULL OR a.token_expires_at > ?)
          ORDER BY CASE WHEN a.last_used_at IS NULL THEN 0 ELSE 1 END, a.last_used_at ASC
@@ -185,7 +185,7 @@ func (d *DAO) ListNeedProbeQuota(ctx context.Context, minIntervalSec int, limit 
 	err := d.db.SelectContext(ctx, &rows,
 		accountSelectSQL+`
          WHERE a.deleted_at IS NULL
-           AND a.status = 'healthy'
+           AND a.status IN ('healthy', 'active')
            AND (a.token_expires_at IS NULL OR a.token_expires_at > NOW())
            AND (a.image_quota_updated_at IS NULL OR a.image_quota_updated_at <= ?)
          ORDER BY CASE WHEN a.image_quota_updated_at IS NULL THEN 0 ELSE 1 END,

@@ -106,3 +106,26 @@ func TestPaginatePreviewItems(t *testing.T) {
 		t.Fatalf("unexpected last page rows: %+v", lastRows)
 	}
 }
+
+func TestNormalizeSyncedAccountStatus(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: "healthy"},
+		{input: "healthy", want: "healthy"},
+		{input: "active", want: "healthy"},
+		{input: "warned", want: "warned"},
+		{input: "throttled", want: "throttled"},
+		{input: "suspicious", want: "suspicious"},
+		{input: "dead", want: "dead"},
+		{input: "disabled", want: "dead"},
+		{input: "unknown", want: "healthy"},
+	}
+
+	for _, tt := range tests {
+		if got := normalizeSyncedAccountStatus(tt.input); got != tt.want {
+			t.Fatalf("normalizeSyncedAccountStatus(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}

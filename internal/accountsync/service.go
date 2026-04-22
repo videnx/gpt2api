@@ -413,7 +413,7 @@ func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, re
 			AccountType:         firstNonEmpty(strings.TrimSpace(remote.Type), "oauth"),
 			PlanType:            firstNonEmpty(strings.TrimSpace(remote.Credentials.PlanType), "plus"),
 			DailyImageQuota:     100,
-			Status:              firstNonEmpty(strings.TrimSpace(remote.Status), account.StatusHealthy),
+			Status:              normalizeSyncedAccountStatus(remote.Status),
 			SourceKind:          account.SourceKindGPT2APISync,
 			SyncSourceID:        sql.NullInt64{Int64: int64(source.ID), Valid: true},
 			SyncSourceAccountID: sql.NullInt64{Int64: int64(remote.ID), Valid: true},
@@ -443,7 +443,7 @@ func (s *Service) applyRemoteAccount(ctx context.Context, source *SyncSource, re
 		linked.ClientID = firstNonEmpty(strings.TrimSpace(remote.Credentials.ClientID), linked.ClientID, "app_EMoamEEZ73f0CkXaXp7hrann")
 		linked.AccountType = firstNonEmpty(strings.TrimSpace(remote.Type), linked.AccountType, "oauth")
 		linked.PlanType = firstNonEmpty(strings.TrimSpace(remote.Credentials.PlanType), linked.PlanType, "plus")
-		linked.Status = firstNonEmpty(strings.TrimSpace(remote.Status), linked.Status, account.StatusHealthy)
+		linked.Status = normalizeSyncedAccountStatus(firstNonEmpty(strings.TrimSpace(remote.Status), linked.Status, account.StatusHealthy))
 		linked.Notes = strings.TrimSpace(remote.Notes)
 		if err := s.dao.UpdateLocalSyncedAccount(ctx, linked); err != nil {
 			return item, false, false, err
@@ -633,6 +633,23 @@ func paginatePreviewItems(items []UpstreamAccountItem, page int, pageSize int) (
 		end = len(items)
 	}
 	return items[start:end], total, page, pageSize
+}
+
+func normalizeSyncedAccountStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "healthy", "active":
+		return account.StatusHealthy
+	case "warned":
+		return account.StatusWarned
+	case "throttled":
+		return account.StatusThrottled
+	case "suspicious":
+		return account.StatusSuspicious
+	case "dead", "disabled", "inactive", "expired", "invalid":
+		return account.StatusDead
+	default:
+		return account.StatusHealthy
+	}
 }
 
 func parseJWTExp(token string) time.Time {
